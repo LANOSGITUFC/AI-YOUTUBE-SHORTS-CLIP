@@ -82,6 +82,8 @@ def init_db():
             dest_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(destination_channels)")).fetchall()]
             if dest_cols and "weight" not in dest_cols:
                 conn.execute(text("ALTER TABLE destination_channels ADD COLUMN weight INTEGER NOT NULL DEFAULT 100"))
+            if dest_cols and "paused_weight" not in dest_cols:
+                conn.execute(text("ALTER TABLE destination_channels ADD COLUMN paused_weight INTEGER"))
 
             src_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(source_channels)")).fetchall()]
             if src_cols and "priority_rank" not in src_cols:
@@ -193,6 +195,8 @@ def init_db():
             ("SCHEDULE_INTERVAL_HOURS", "18", "Espaçamento em horas entre um vídeo e outro por canal"),
             ("SCHEDULE_VARIANCE_MINUTES", "20", "Variância orgânica em minutos (+/-) aplicada aos horários"),
             ("TIMEZONE", "America/Sao_Paulo", "Fuso horário IANA usado para converter publishAt do YouTube"),
+            ("MOMENTS_AUTO_CLIP", "true", "Esteira 24/7 transforma os melhores momentos detectados em clipes sozinha (false = só sugere no painel)"),
+            ("MOMENTS_VISUAL_MODE", "auto", "Análise visual dos melhores momentos: auto, full (todos os quadros), keyframes (rápida) ou off"),
             ("YT_COOKIES_BROWSER", "", "Navegador opcional para cookies do yt-dlp (chrome, firefox, brave)"),
             ("STUDIO_PRESET_JSON", json.dumps({
                 "font_name": "auto",
