@@ -18,8 +18,14 @@ import glob
 TOKENS_DIR = "./data/tokens"
 
 SCOPES = [
-    "https://www.googleapis.com/auth/youtube.force-ssl"
+    "https://www.googleapis.com/auth/youtube.force-ssl",
+    # Retenção, inscritos ganhos e CTR por vídeo (YouTube Analytics API) para o painel de métricas.
+    # Tokens antigos continuam funcionando para upload; só as métricas avançadas pedem reconexão.
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
+
+# Se o usuário desmarcar um escopo na tela de consentimento, o oauthlib não deve abortar o login.
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 
 # Armazena temporariamente o code_verifier (PKCE) por state entre /login e /callback
 _PKCE_VERIFIERS: Dict[str, str] = {}

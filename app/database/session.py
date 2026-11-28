@@ -113,6 +113,11 @@ def init_db():
                     ("comments_count", "INTEGER DEFAULT 0"),
                     ("avg_retention_pct", "REAL DEFAULT 0.0"),
                     ("metrics_updated_at", "DATETIME"),
+                    ("ctr_pct", "REAL DEFAULT 0.0"),
+                    ("impressions_count", "INTEGER DEFAULT 0"),
+                    ("subscribers_gained", "INTEGER DEFAULT 0"),
+                    ("avg_view_duration_s", "REAL DEFAULT 0.0"),
+                    ("metrics_source", "VARCHAR(20)"),
                 ]
                 for col_name, col_def in post_migrations:
                     if col_name not in post_cols:
@@ -195,6 +200,8 @@ def init_db():
             ("SCHEDULE_INTERVAL_HOURS", "18", "Espaçamento em horas entre um vídeo e outro por canal"),
             ("SCHEDULE_VARIANCE_MINUTES", "20", "Variância orgânica em minutos (+/-) aplicada aos horários"),
             ("TIMEZONE", "America/Sao_Paulo", "Fuso horário IANA usado para converter publishAt do YouTube"),
+            ("METRICS_AUTO_WEIGHTS", "false", "Métricas pós-publicação ajustam automaticamente os pesos dos canais de destino"),
+            ("METRICS_DEMO_MODE", "true", "Gera métricas simuladas para Shorts sem dados reais do YouTube (até conectar o OAuth)"),
             ("YT_COOKIES_BROWSER", "", "Navegador opcional para cookies do yt-dlp (chrome, firefox, brave)"),
             ("STUDIO_PRESET_JSON", json.dumps({
                 "font_name": "auto",

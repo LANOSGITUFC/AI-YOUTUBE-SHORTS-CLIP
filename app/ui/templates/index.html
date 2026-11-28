@@ -10,6 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/layout_editor.css">
+  <link rel="stylesheet" href="/static/metrics.css">
 </head>
 <body>
   <div class="app-shell">
@@ -55,6 +56,13 @@
             Lab 7 Dias
           </span>
           <span class="nav-count" id="navCountExperiments">0</span>
+        </button>
+
+        <button class="nav-item" data-view="metrics" onclick="switchView('metrics')">
+          <span class="nav-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="12" width="4" height="9" rx="1"/><rect x="10" y="7" width="4" height="14" rx="1"/><rect x="17" y="3" width="4" height="18" rx="1"/></svg>
+            Métricas
+          </span>
         </button>
 
         <button class="nav-item" data-view="analytics" onclick="switchView('analytics')">
@@ -356,6 +364,96 @@
 
             <div id="expWinnersGrid" class="exp-winners-grid"></div>
             <div id="expMatrixGrid" class="exp-days-grid"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 3B2: PAINEL DE MÉTRICAS PÓS-PUBLICAÇÃO -->
+        <section id="view-metrics" class="view-panel">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Métricas pós-publicação</h2>
+              <p class="section-desc">Desempenho dos Shorts publicados: views, likes, comentários, retenção, CTR e inscritos ganhos, por período e por canal.</p>
+            </div>
+            <div class="mx-actions">
+              <button class="btn btn-primary btn-sm" id="mxSyncBtn" onclick="metricsSync()">Atualizar métricas</button>
+            </div>
+          </div>
+
+          <div class="mx-filters" role="group" aria-label="Filtros do painel">
+            <label class="mx-field">
+              <span>Período</span>
+              <select class="select" id="mxRange" onchange="loadMetricsView()">
+                <option value="7">7 dias</option>
+                <option value="30" selected>30 dias</option>
+                <option value="90">90 dias</option>
+                <option value="365">12 meses</option>
+              </select>
+            </label>
+            <div class="mx-seg" role="radiogroup" aria-label="Agrupar por">
+              <button type="button" data-period="day" class="active" onclick="metricsSetPeriod('day')">Dia</button>
+              <button type="button" data-period="week" onclick="metricsSetPeriod('week')">Semana</button>
+              <button type="button" data-period="month" onclick="metricsSetPeriod('month')">Mês</button>
+            </div>
+            <label class="mx-field">
+              <span>Canal</span>
+              <select class="select" id="mxChannel" onchange="loadMetricsView()"><option value="">Todos os canais</option></select>
+            </label>
+          </div>
+
+          <div id="mxBanner"></div>
+          <div id="mxKpis" class="mx-kpis"></div>
+
+          <div class="panel mx-panel">
+            <div class="mx-panel-head">
+              <h3 class="rank-title">Evolução no tempo</h3>
+              <label class="mx-field mx-field-inline">
+                <span>Métrica</span>
+                <select class="select" id="mxMetric" onchange="renderMetricsChart()">
+                  <option value="views">Views ganhas</option>
+                  <option value="likes">Likes</option>
+                  <option value="comments">Comentários</option>
+                  <option value="subs">Inscritos ganhos</option>
+                  <option value="retention">Retenção média (%)</option>
+                  <option value="ctr">CTR (%)</option>
+                </select>
+              </label>
+            </div>
+            <div id="mxChart" class="mx-chart"></div>
+            <details class="mx-table-toggle"><summary>Ver como tabela</summary><div id="mxChartTable"></div></details>
+          </div>
+
+          <div class="mx-grid-2">
+            <div class="panel mx-panel">
+              <div class="mx-panel-head">
+                <h3 class="rank-title">Comparativo entre canais</h3>
+              </div>
+              <div id="mxChannels"></div>
+            </div>
+
+            <div class="panel mx-panel">
+              <div class="mx-panel-head">
+                <h3 class="rank-title">Pesos guiados por desempenho</h3>
+              </div>
+              <div id="mxWeights"></div>
+            </div>
+          </div>
+
+          <div class="panel mx-panel">
+            <div class="mx-panel-head">
+              <h3 class="rank-title">Top Shorts</h3>
+              <label class="mx-field mx-field-inline">
+                <span>Ordenar por</span>
+                <select class="select" id="mxTopSort" onchange="renderMetricsTop()">
+                  <option value="score">Nota geral</option>
+                  <option value="views">Views</option>
+                  <option value="retention">Retenção</option>
+                  <option value="ctr">CTR</option>
+                  <option value="subs">Inscritos ganhos</option>
+                  <option value="engagement">Engajamento</option>
+                </select>
+              </label>
+            </div>
+            <div id="mxTop"></div>
           </div>
         </section>
 
@@ -1119,5 +1217,6 @@
 
   <script src="/static/app.js"></script>
   <script src="/static/layout_editor.js"></script>
+  <script src="/static/metrics.js"></script>
 </body>
 </html>

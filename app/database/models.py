@@ -150,11 +150,39 @@ class ScheduledPost(Base):
     comments_count = Column(Integer, default=0)
     avg_retention_pct = Column(Float, default=0.0)
     metrics_updated_at = Column(DateTime, nullable=True)
+    ctr_pct = Column(Float, default=0.0)              # CTR das impressões da miniatura (%)
+    impressions_count = Column(Integer, default=0)    # Impressões da miniatura
+    subscribers_gained = Column(Integer, default=0)   # Inscritos ganhos por este vídeo
+    avg_view_duration_s = Column(Float, default=0.0)  # Duração média assistida (s)
+    metrics_source = Column(String(20), nullable=True) # youtube, simulated, manual
     created_at = Column(DateTime, default=get_utc_now)
 
     clip = relationship("ClipSegment", back_populates="scheduled_posts")
     destination_channel = relationship("DestinationChannel", back_populates="scheduled_posts")
     experiment = relationship("ChannelExperiment", back_populates="posts")
+
+
+class PostMetricSnapshot(Base):
+    """
+    Foto das métricas acumuladas de um Short publicado num instante (uma linha por coleta).
+    A diferença entre fotos consecutivas dá a evolução por dia/semana/mês do painel de métricas.
+    source: youtube (YouTube Data/Analytics API), simulated (dados de demonstração) ou manual.
+    """
+    __tablename__ = "post_metric_snapshots"
+
+    id = Column(Integer, primary_key=True, index=True)
+    post_id = Column(Integer, ForeignKey("scheduled_posts.id", ondelete="CASCADE"), nullable=False, index=True)
+    destination_channel_id = Column(Integer, nullable=False, index=True)
+    captured_at = Column(DateTime, nullable=False, index=True)
+    views = Column(Integer, default=0)
+    likes = Column(Integer, default=0)
+    comments = Column(Integer, default=0)
+    avg_retention_pct = Column(Float, default=0.0)
+    ctr_pct = Column(Float, default=0.0)
+    impressions = Column(Integer, default=0)
+    subscribers_gained = Column(Integer, default=0)
+    avg_view_duration_s = Column(Float, default=0.0)
+    source = Column(String(20), default="youtube")
 
 
 class ChannelExperiment(Base):
