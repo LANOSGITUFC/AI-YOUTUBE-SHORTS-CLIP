@@ -9,11 +9,14 @@ import re
 import json
 import uuid
 import asyncio
+import logging
 import threading
 import subprocess
 import urllib.request
 import shutil
 from typing import Dict, Any, Optional
+
+logging.getLogger("googleapiclient.discovery_cache").setLevel(logging.ERROR)
 from fastapi import FastAPI, Depends, HTTPException, Query, BackgroundTasks, Request, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, StreamingResponse, RedirectResponse, FileResponse, Response
@@ -22,7 +25,8 @@ from sqlalchemy.orm import Session
 
 from app.database.session import SessionLocal, init_db, get_db
 from app.database.models import (
-    SourceChannel, SourceVideo, ClipSegment, DestinationChannel, ScheduledPost, ChannelExperiment, AgentBusEvent, SystemSetting, BrandKit
+    SourceChannel, SourceVideo, ClipSegment, DestinationChannel, ScheduledPost, ChannelExperiment, AgentBusEvent, SystemSetting, BrandKit,
+    VideoMoment,
 )
 from app.services.monitor import ChannelMonitor
 from app.services.deduplicator import DeduplicationEngine
@@ -35,6 +39,8 @@ from app.services.transcriber import (
 from app.services.scheduler import PostScheduler
 from app.services.experiments import ChannelExperimentEngine, get_experiment_catalog
 from app.services.priority import ranked_channels
+from app.services.moment_detector import MomentDetector, get_job_state as get_moment_job_state
+from app.services import dest_weights
 from app.services.pipeline_worker import PipelineWorker
 from app.services.render_guard import RenderBusyError
 from app.services.auth_youtube import YouTubeAuthManager, get_client_secrets_path
@@ -185,7 +191,11 @@ def get_system_status(db: Session = Depends(get_db)):
         views_total = sum(int(p[0] or 0) for p in db.query(ScheduledPost.views_count).all())
     except Exception:
         views_total = 0
-    state_hash = f"{dest_sig}#{experiments_count}#{views_total}"
+    try:
+        moments_suggested = db.query(VideoMoment).filter(VideoMoment.status == "suggested").count()
+    except Exception:
+        moments_suggested = 0
+    state_hash = f"{dest_sig}#{experiments_count}#{views_total}#{moments_suggested}"
 
     return {
         "status": "online",
@@ -199,6 +209,7 @@ def get_system_status(db: Session = Depends(get_db)):
         "destination_channels": dest_count,
         "active_destination_channels": active_dest_count,
         "experiments_count": experiments_count,
+        "moments_suggested": moments_suggested,
         "state_hash": state_hash,
         "deduplication_engine": "ACTIVE",
         "pipeline": worker.get_live_state(),
@@ -678,6 +689,240 @@ def get_video_dedup_timeline(video_id: str, db: Session = Depends(get_db)):
         "used_segments": used,
         "available_unused_windows": windows,
     }
+
+
+# ==========================================
+# MELHORES MOMENTOS (detecção multimodal: áudio, fala, visual)
+# ==========================================
+
+VALID_MOMENT_VISUAL_MODES = {"auto", "full", "keyframes", "off"}
+
+
+def _moments_settings(db: Session) -> Dict[str, Any]:
+    auto = _get_setting_val(db, "MOMENTS_AUTO_CLIP", "true").strip().lower() not in ("false", "0", "no", "nao", "off")
+    visual = _get_setting_val(db, "MOMENTS_VISUAL_MODE", "auto").strip().lower() or "auto"
+    return {"auto_clip": auto, "visual_mode": visual if visual in VALID_MOMENT_VISUAL_MODES else "auto"}
+
+
+def _run_moment_detection(video_id: str, force: bool):
+    with SessionLocal() as bg_db:
+        try:
+            MomentDetector(bg_db).detect(video_id, force=force)
+        except Exception as exc:
+            print(f"[moments] Falha ao detectar momentos de {video_id}: {exc}")
+
+
+@app.get("/api/moments/settings")
+def get_moments_settings(db: Session = Depends(get_db)):
+    return _moments_settings(db)
+
+
+@app.put("/api/moments/settings")
+def update_moments_settings(payload: Dict[str, Any], db: Session = Depends(get_db)):
+    if "auto_clip" in payload:
+        _upsert_setting(db, "MOMENTS_AUTO_CLIP", "true" if bool(payload["auto_clip"]) else "false",
+                        "Esteira 24/7 transforma os melhores momentos em clipes sozinha (false = só sugere)")
+    if "visual_mode" in payload:
+        mode = str(payload["visual_mode"] or "auto").strip().lower()
+        if mode not in VALID_MOMENT_VISUAL_MODES:
+            raise HTTPException(status_code=400, detail="visual_mode inválido (auto, full, keyframes, off).")
+        _upsert_setting(db, "MOMENTS_VISUAL_MODE", mode, "Análise visual dos melhores momentos")
+    db.commit()
+    return {"success": True, **_moments_settings(db)}
+
+
+@app.get("/api/moments")
+def list_moments(
+    video_id: Optional[str] = None,
+    status: Optional[str] = Query(None, description="suggested, accepted, dismissed, covered"),
+    kind: Optional[str] = Query(None, description="audio, speech, visual, mixed"),
+    limit: int = Query(200, ge=1, le=1000),
+    db: Session = Depends(get_db),
+):
+    q = db.query(VideoMoment)
+    if video_id:
+        q = q.filter(VideoMoment.video_id == video_id)
+    if kind:
+        q = q.filter(VideoMoment.kind == kind)
+    rows = q.order_by(VideoMoment.score.desc(), VideoMoment.start_time.asc()).limit(limit * 3 if status else limit).all()
+    det = MomentDetector(db)
+    used_cache: Dict[str, Any] = {}
+    out = []
+    for m in rows:
+        if m.video_id not in used_cache:
+            used_cache[m.video_id] = det.used_ranges(m.video_id)
+        item = det.serialize(m, used_cache[m.video_id])
+        if status and item["status"] != status:
+            continue
+        out.append(item)
+        if len(out) >= limit:
+            break
+    return {"moments": out, "settings": _moments_settings(db)}
+
+
+@app.get("/api/moments/videos")
+def list_videos_with_moments(db: Session = Depends(get_db)):
+    """Vídeos que podem ter momentos detectados (baixados ou transcritos), com contagem de sugestões."""
+    videos = (
+        db.query(SourceVideo)
+        .filter(
+            (SourceVideo.video_path.isnot(None))
+            | (SourceVideo.audio_path.isnot(None))
+            | (SourceVideo.transcript_path.isnot(None))
+        )
+        .order_by(SourceVideo.created_at.desc())
+        .limit(300)
+        .all()
+    )
+    out = []
+    for v in videos:
+        counts = {"suggested": 0, "accepted": 0, "dismissed": 0}
+        for m in v.moments:
+            counts[m.status] = counts.get(m.status, 0) + 1
+        out.append({
+            "id": v.id,
+            "title": v.title,
+            "channel_name": v.channel.name if v.channel else "Importado",
+            "duration": round(float(v.duration_seconds or 0), 1),
+            "status": v.status,
+            "has_local_video": bool(v.video_path and os.path.exists(v.video_path)),
+            "moments": counts,
+            "job": get_moment_job_state(v.id),
+        })
+    return out
+
+
+@app.get("/api/videos/{video_id}/moments")
+def get_video_moments(video_id: str, db: Session = Depends(get_db)):
+    video = db.query(SourceVideo).filter(SourceVideo.id == video_id).first()
+    if not video:
+        raise HTTPException(status_code=404, detail="Vídeo não encontrado")
+    det = MomentDetector(db)
+    used = det.used_ranges(video_id)
+    rows = (
+        db.query(VideoMoment)
+        .filter(VideoMoment.video_id == video_id)
+        .order_by(VideoMoment.score.desc(), VideoMoment.start_time.asc())
+        .all()
+    )
+    curves = det.load_curves(video_id)
+    duration = float(video.duration_seconds or 0.0) or float((curves or {}).get("duration") or 0.0)
+    has_source = bool(video.video_path and os.path.exists(video.video_path))
+    return {
+        "video_id": video.id,
+        "title": video.title,
+        "duration": duration,
+        "has_source_video": has_source,
+        "source_stream_url": f"/api/videos/{video.id}/stream" if has_source else None,
+        "can_detect": bool(
+            (video.video_path and os.path.exists(video.video_path))
+            or (video.audio_path and os.path.exists(video.audio_path))
+            or (video.transcript_path and os.path.exists(video.transcript_path))
+        ),
+        "job": get_moment_job_state(video.id),
+        "curves": curves,
+        "used_segments": [{"start": round(a, 1), "end": round(b, 1)} for a, b in used],
+        "moments": [det.serialize(m, used) for m in rows],
+        "settings": _moments_settings(db),
+    }
+
+
+@app.post("/api/videos/{video_id}/moments/detect")
+def detect_video_moments(video_id: str, payload: Optional[Dict[str, Any]] = None, db: Session = Depends(get_db)):
+    video = db.query(SourceVideo).filter(SourceVideo.id == video_id).first()
+    if not video:
+        raise HTTPException(status_code=404, detail="Vídeo não encontrado")
+    has_input = any(
+        p and os.path.exists(p) for p in (video.video_path, video.audio_path, video.transcript_path)
+    )
+    if not has_input:
+        raise HTTPException(
+            status_code=400,
+            detail="Esse vídeo ainda não foi baixado nem transcrito. Clique em Processar na Fila primeiro.",
+        )
+    job = get_moment_job_state(video_id)
+    if job.get("state") == "running":
+        return {"success": True, "running": True, "job": job, "message": "A detecção já está em andamento."}
+    force = bool((payload or {}).get("force", False))
+    threading.Thread(target=_run_moment_detection, args=(video_id, force), daemon=True).start()
+    return {"success": True, "running": True, "job": {"state": "running", "message": "Iniciando análise..."}}
+
+
+@app.post("/api/moments/{moment_id}/accept")
+def accept_moment(moment_id: int, payload: Optional[Dict[str, Any]] = None, db: Session = Depends(get_db)):
+    payload = payload or {}
+    overrides: Dict[str, Any] = {}
+    for key in ("start_time", "end_time"):
+        if payload.get(key) is not None:
+            try:
+                overrides[key] = float(payload[key])
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail=f"'{key}' deve ser numérico.")
+    if payload.get("title"):
+        overrides["title"] = str(payload["title"])
+    if payload.get("crop_mode"):
+        if payload["crop_mode"] not in VALID_CROP_MODES:
+            raise HTTPException(status_code=400, detail="crop_mode inválido.")
+        overrides["crop_mode"] = payload["crop_mode"]
+    try:
+        clip = MomentDetector(db).accept(moment_id, overrides, agent="moments")
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"success": True, "clip_id": clip.id, "message": f"Momento virou o clipe #{clip.id}."}
+
+
+@app.post("/api/moments/accept-batch")
+def accept_moments_batch(payload: Dict[str, Any], db: Session = Depends(get_db)):
+    ids = payload.get("ids") or []
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(status_code=400, detail="Envie 'ids' com pelo menos um momento.")
+    det = MomentDetector(db)
+    created, failed = [], []
+    # Do maior score para o menor: se dois colidirem, fica o melhor
+    rows = db.query(VideoMoment).filter(VideoMoment.id.in_([int(i) for i in ids])).order_by(VideoMoment.score.desc()).all()
+    for m in rows:
+        try:
+            clip = det.accept(m.id, agent="moments")
+            created.append({"moment_id": m.id, "clip_id": clip.id})
+        except (LookupError, ValueError) as exc:
+            db.rollback()
+            failed.append({"moment_id": m.id, "error": str(exc)})
+    return {"success": True, "created": created, "failed": failed}
+
+
+@app.post("/api/moments/{moment_id}/dismiss")
+def dismiss_moment(moment_id: int, db: Session = Depends(get_db)):
+    m = db.query(VideoMoment).filter(VideoMoment.id == moment_id).first()
+    if not m:
+        raise HTTPException(status_code=404, detail="Momento não encontrado.")
+    m.status = "dismissed"
+    db.commit()
+    return {"success": True}
+
+
+@app.post("/api/moments/{moment_id}/restore")
+def restore_moment(moment_id: int, db: Session = Depends(get_db)):
+    m = db.query(VideoMoment).filter(VideoMoment.id == moment_id).first()
+    if not m:
+        raise HTTPException(status_code=404, detail="Momento não encontrado.")
+    if m.status == "dismissed":
+        m.status = "suggested"
+        db.commit()
+    return {"success": True}
+
+
+@app.post("/api/videos/{video_id}/moments/dismiss-rest")
+def dismiss_remaining_moments(video_id: str, db: Session = Depends(get_db)):
+    n = (
+        db.query(VideoMoment)
+        .filter(VideoMoment.video_id == video_id)
+        .filter(VideoMoment.status == "suggested")
+        .update({VideoMoment.status: "dismissed"}, synchronize_session=False)
+    )
+    db.commit()
+    return {"success": True, "dismissed": n}
 
 
 # ==========================================
@@ -1553,8 +1798,72 @@ def list_destination_channels(db: Session = Depends(get_db)):
             "default_tags": c.default_tags or "",
             "scheduled_count": scheduled_posts_count,
             "is_active": bool(c.is_active),
+            "paused_weight": c.paused_weight,
         })
     return out
+
+
+def _weights_snapshot(db: Session) -> Dict[str, Any]:
+    rows = db.query(DestinationChannel).order_by(DestinationChannel.id.asc()).all()
+    return {
+        "weights": {str(r.id): int(r.weight or 0) for r in rows},
+        "active_total": sum(int(r.weight or 0) for r in rows if r.is_active),
+    }
+
+
+@app.post("/api/destination-channels/weights/fill")
+def fill_destination_weights(db: Session = Depends(get_db)):
+    """Completa o que falta para 100% entre os canais ativos, na proporção dos pesos atuais."""
+    if not dest_weights.fill_to_100(db):
+        raise HTTPException(status_code=400, detail="Nenhum canal ativo para receber peso.")
+    db.commit()
+    return {"success": True, **_weights_snapshot(db)}
+
+
+@app.post("/api/destination-channels/weights/equal")
+def split_destination_weights_equally(db: Session = Depends(get_db)):
+    """Divide 100% igualmente entre os canais ativos (sobra do arredondamento vai para os primeiros)."""
+    if not dest_weights.split_equally(db):
+        raise HTTPException(status_code=400, detail="Nenhum canal ativo para dividir o peso.")
+    db.commit()
+    return {"success": True, **_weights_snapshot(db)}
+
+
+@app.delete("/api/destination-channels/{channel_id}")
+def delete_destination_channel(channel_id: int, db: Session = Depends(get_db)):
+    """
+    Remove a conta do sistema: apaga os agendamentos e experimentos dela, devolve o peso aos
+    outros canais ativos e tira o token OAuth de data/tokens (movido para data/tokens/removidos/,
+    senão a recuperação automática de tokens recriaria a conta no próximo início).
+    """
+    ch = db.query(DestinationChannel).filter(DestinationChannel.id == channel_id).first()
+    if not ch:
+        raise HTTPException(status_code=404, detail="Canal de destino não encontrado.")
+
+    name = ch.name
+    token_moved_to = None
+    token_path = ch.oauth_credentials_path
+    if token_path and os.path.isfile(token_path):
+        removed_dir = os.path.join(os.path.dirname(os.path.abspath(token_path)), "removidos")
+        os.makedirs(removed_dir, exist_ok=True)
+        dest = os.path.join(removed_dir, f"{uuid.uuid4().hex[:8]}_{os.path.basename(token_path)}")
+        shutil.move(token_path, dest)
+        token_moved_to = dest
+
+    posts_removed = db.query(ScheduledPost).filter(ScheduledPost.destination_channel_id == channel_id).delete(synchronize_session=False)
+    db.query(ChannelExperiment).filter(ChannelExperiment.destination_channel_id == channel_id).delete(synchronize_session=False)
+    db.delete(ch)
+    db.flush()
+    dest_weights.release_weight_of_removed(db, channel_id)
+    db.commit()
+    return {
+        "success": True,
+        "id": channel_id,
+        "name": name,
+        "scheduled_posts_removed": posts_removed,
+        "token_moved_to": token_moved_to,
+        **_weights_snapshot(db),
+    }
 
 
 @app.put("/api/destination-channels/weights")
@@ -1610,9 +1919,13 @@ def toggle_destination_channel(channel_id: int, db: Session = Depends(get_db)):
     ch = db.query(DestinationChannel).filter(DestinationChannel.id == channel_id).first()
     if not ch:
         raise HTTPException(status_code=404, detail="Canal de destino não encontrado.")
-    ch.is_active = not bool(ch.is_active)
+    # Pausar reparte o peso entre os ativos; reativar devolve o peso guardado e reajusta os outros.
+    if ch.is_active:
+        dest_weights.pause_channel(db, ch)
+    else:
+        dest_weights.resume_channel(db, ch)
     db.commit()
-    return {"id": ch.id, "is_active": ch.is_active}
+    return {"id": ch.id, "is_active": ch.is_active, **_weights_snapshot(db)}
 
 
 @app.get("/api/auth/youtube/login")
@@ -1847,6 +2160,7 @@ def update_settings(payload: Dict[str, Any], db: Session = Depends(get_db)):
     allowed_simple = {
         "AI_PROVIDER", "WHISPER_MODEL", "CROP_MODE", "MAX_CLIP_DURATION", "MIN_CLIP_DURATION",
         "AUTO_SCHEDULE", "TIMEZONE", "YT_COOKIES_BROWSER", "CAPTION_LANGUAGE", "TRANSCRIBE_MAX_MINUTES",
+        "MOMENTS_AUTO_CLIP", "MOMENTS_VISUAL_MODE",
         "GEMINI_MODEL", "GROQ_MODEL", "OPENAI_MODEL", "CLAUDE_MODEL", "OLLAMA_URL", "OLLAMA_MODEL",
     }
 
@@ -1964,16 +2278,24 @@ def list_experiments(db: Session = Depends(get_db)):
 @app.post("/api/experiments/launch")
 def launch_weekly_experiment(payload: Dict[str, Any], db: Session = Depends(get_db)):
     """
-    Inicia 1 semana (7 dias) de testes com variações de horários, edição, SEO, cena e duração.
+    Inicia um ciclo de testes (1 a 30 dias, data de início configurável) com variações de horários, edição, SEO, cena e duração.
     Se channel_id for omitido ou 'all', inicia em TODOS os canais de destino ativos.
     """
     engine = ChannelExperimentEngine(db)
-    days = int(payload.get("days", 7) or 7)
-    posts_per_day = int(payload.get("posts_per_day", 4) or 4)
+    days = max(1, min(30, int(payload.get("days", 7) or 7)))
+    posts_per_day = max(1, min(6, int(payload.get("posts_per_day", 4) or 4)))
     auto_fill = bool(payload.get("auto_fill", True))
     apply_variants = bool(payload.get("apply_variants", True))
     include_analyzed = bool(payload.get("include_analyzed", False))
     channel_id = payload.get("channel_id")
+
+    parsed_start_date = None
+    raw_start = (payload.get("start_date") or "").strip()
+    if raw_start:
+        try:
+            parsed_start_date = datetime.date.fromisoformat(raw_start[:10])
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Data de início inválida. Use o formato AAAA-MM-DD.")
 
     try:
         if channel_id in (None, "", "all", 0):
@@ -1983,6 +2305,7 @@ def launch_weekly_experiment(payload: Dict[str, Any], db: Session = Depends(get_
                 auto_fill=auto_fill,
                 apply_variants=apply_variants,
                 include_analyzed=include_analyzed,
+                start_date=parsed_start_date,
             )
             return {
                 "status": "launched",
@@ -1998,6 +2321,7 @@ def launch_weekly_experiment(payload: Dict[str, Any], db: Session = Depends(get_
                 auto_fill=auto_fill,
                 apply_variants=apply_variants,
                 include_analyzed=include_analyzed,
+                start_date=parsed_start_date,
             )
             return {
                 "status": "launched",
@@ -2622,6 +2946,81 @@ def export_clips_batch_zip(payload: Optional[Dict[str, Any]] = None, db: Session
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="clipper_shorts_pack.zip"'},
     )
+
+
+# ==========================================
+# CANCELAR AGENDADOS EM MASSA + CHAT IA + COMPILADOS
+# ==========================================
+
+@app.post("/api/scheduler/cancel-all")
+def cancel_all_scheduled_posts(payload: Optional[Dict[str, Any]] = None, db: Session = Depends(get_db)):
+    body = payload or {}
+    only_below = body.get("only_below_score")
+    if only_below is not None and only_below != "":
+        only_below = int(only_below)
+    else:
+        only_below = None
+    delete_yt = bool(body.get("delete_from_youtube", False))
+    scheduler = PostScheduler(db)
+    res = scheduler.cancel_all_scheduled(only_below_score=only_below, delete_from_youtube=delete_yt)
+    return res
+
+
+@app.get("/api/ai/chat/history")
+def get_ai_chat_history(db: Session = Depends(get_db)):
+    from app.services.ai_chat import StudioAIChat
+    return {"history": StudioAIChat(db).get_history()}
+
+
+@app.delete("/api/ai/chat/history")
+def clear_ai_chat_history(db: Session = Depends(get_db)):
+    from app.services.ai_chat import StudioAIChat
+    StudioAIChat(db).clear_history()
+    return {"status": "cleared"}
+
+
+@app.post("/api/ai/chat")
+def send_ai_chat_message(payload: Dict[str, Any], db: Session = Depends(get_db)):
+    from app.services.ai_chat import StudioAIChat
+    msg = str(payload.get("message") or "").strip()
+    provider = str(payload.get("provider") or "auto").strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Digite uma mensagem.")
+    try:
+        return StudioAIChat(db).send_message(msg, provider=provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/compilations")
+def list_video_compilations(db: Session = Depends(get_db)):
+    from app.services.compiler import VideoCompiler
+    return VideoCompiler(db).list_compilations()
+
+
+@app.post("/api/compilations/build")
+def build_video_compilation(payload: Dict[str, Any], db: Session = Depends(get_db)):
+    from app.services.compiler import VideoCompiler
+    theme = str(payload.get("theme") or "Melhores Momentos").strip()
+    mode = str(payload.get("mode") or "long_16_9").strip()
+    title = payload.get("title")
+    min_score = int(payload.get("min_score", 88) or 88)
+    clip_ids = payload.get("clip_ids")
+    max_clips = payload.get("max_clips")
+    try:
+        rec = VideoCompiler(db).build_compilation(
+            theme=theme,
+            mode=mode,
+            title=title,
+            min_score=min_score,
+            clip_ids=clip_ids if isinstance(clip_ids, list) else None,
+            max_clips=int(max_clips) if max_clips else None,
+        )
+        return rec
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 # ==========================================

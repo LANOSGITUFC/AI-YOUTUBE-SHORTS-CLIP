@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/layout_editor.css">
   <link rel="stylesheet" href="/static/templates_library.css">
+  <link rel="stylesheet" href="/static/moments.css">
 </head>
 <body>
   <div class="app-shell">
@@ -32,6 +33,14 @@
             Clipes 9:16
           </span>
           <span class="nav-count" id="navCountClips">0</span>
+        </button>
+
+        <button class="nav-item" data-view="moments" onclick="switchView('moments')">
+          <span class="nav-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12h3l3-8 4 16 3-10 2 2h5"/></svg>
+            Melhores Momentos
+          </span>
+          <span class="nav-count" id="navCountMoments">0</span>
         </button>
 
         <button class="nav-item" data-view="queue" onclick="switchView('queue')">
@@ -62,6 +71,13 @@
           <span class="nav-item-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16l4-5 4 3 5-7"/></svg>
             Analytics & Drive
+          </span>
+        </button>
+
+        <button class="nav-item" data-view="aichat" onclick="switchView('aichat')">
+          <span class="nav-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            Chat IA & Compilados
           </span>
         </button>
 
@@ -248,6 +264,84 @@
           <div id="clipsGrid" class="clips-grid"></div>
         </section>
 
+        <!-- VIEW: MELHORES MOMENTOS (detecção multimodal) -->
+        <section id="view-moments" class="view-panel">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Melhores Momentos</h2>
+              <p class="section-desc">A IA ouve o áudio (gritos, risadas, reações), lê a fala (frases de impacto) e olha a tela (cortes e ação) para achar os trechos mais fortes. Escolha quais viram clipes.</p>
+            </div>
+            <div class="moments-toolbar">
+              <select id="momentsVideoSelect" class="select" aria-label="Vídeo analisado" onchange="loadMomentsForVideo()"></select>
+              <button class="btn btn-primary btn-sm" id="btnDetectMoments" onclick="detectMomentsNow(false)">Detectar agora</button>
+              <button class="btn btn-sm" id="btnRedetectMoments" onclick="detectMomentsNow(true)" title="Refaz a análise de áudio e vídeo do zero">Reanalisar tudo</button>
+            </div>
+          </div>
+
+          <div class="panel moments-settings">
+            <label class="moments-switch">
+              <input type="checkbox" id="momentsAutoClip" onchange="saveMomentsSettings()">
+              <span>
+                <strong>Modo automático</strong>
+                <small>A esteira 24/7 transforma os melhores momentos em clipes sozinha. Desligado, ela só sugere aqui e você escolhe.</small>
+              </span>
+            </label>
+            <label class="moments-visual-mode" for="momentsVisualMode">
+              <span>Análise visual</span>
+              <select id="momentsVisualMode" class="select" onchange="saveMomentsSettings()">
+                <option value="auto">Automática</option>
+                <option value="full">Completa (mais precisa)</option>
+                <option value="keyframes">Rápida (lives longas)</option>
+                <option value="off">Desligada</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="panel moments-heat-panel">
+            <div class="moments-heat-head">
+              <strong>Mapa de intensidade</strong>
+              <span id="momentsJobStatus" class="moments-job" role="status" aria-live="polite"></span>
+            </div>
+            <div id="momentsHeat" class="moments-heat"></div>
+            <div class="moments-legend">
+              <span><i class="lg lg-audio"></i>Áudio</span>
+              <span><i class="lg lg-speech"></i>Fala</span>
+              <span><i class="lg lg-visual"></i>Visual</span>
+              <span><i class="lg lg-moment"></i>Momento sugerido</span>
+              <span><i class="lg lg-used"></i>Já cortado</span>
+            </div>
+          </div>
+
+          <div class="moments-filters">
+            <div class="filter-pills" role="group" aria-label="Tipo de momento">
+              <button class="pill-btn active" data-moment-kind="all" onclick="setMomentKind('all', this)">Todos</button>
+              <button class="pill-btn" data-moment-kind="audio" onclick="setMomentKind('audio', this)">Áudio</button>
+              <button class="pill-btn" data-moment-kind="speech" onclick="setMomentKind('speech', this)">Fala</button>
+              <button class="pill-btn" data-moment-kind="visual" onclick="setMomentKind('visual', this)">Visual</button>
+              <button class="pill-btn" data-moment-kind="mixed" onclick="setMomentKind('mixed', this)">Misto</button>
+            </div>
+            <div class="filter-pills" role="group" aria-label="Situação">
+              <button class="pill-btn active" data-moment-status="suggested" onclick="setMomentStatus('suggested', this)">Sugeridos</button>
+              <button class="pill-btn" data-moment-status="accepted" onclick="setMomentStatus('accepted', this)">Viraram clipe</button>
+              <button class="pill-btn" data-moment-status="dismissed" onclick="setMomentStatus('dismissed', this)">Descartados</button>
+              <button class="pill-btn" data-moment-status="all" onclick="setMomentStatus('all', this)">Tudo</button>
+            </div>
+            <select id="momentsSort" class="select moments-sort" aria-label="Ordenar" onchange="renderMoments()">
+              <option value="score">Maior score</option>
+              <option value="time">Ordem no vídeo</option>
+            </select>
+          </div>
+
+          <div class="moments-batch">
+            <span id="momentsSelectedCount">0 selecionado(s)</span>
+            <button class="btn btn-sm" onclick="selectAllMoments()">Selecionar visíveis</button>
+            <button class="btn btn-primary btn-sm" id="btnAcceptMomentsBatch" onclick="acceptSelectedMoments()" disabled>Virar clipes selecionados</button>
+            <button class="btn btn-ghost btn-sm" onclick="dismissRemainingMoments()">Descartar restantes</button>
+          </div>
+
+          <div id="momentsGrid" class="moments-grid"></div>
+        </section>
+
         <!-- VIEW 2: FILA & ESTEIRA AO VIVO -->
         <section id="view-queue" class="view-panel">
           <div class="section-header">
@@ -309,15 +403,84 @@
               <p class="section-desc">Um vídeo a cada 18 horas com variância orgânica (±20 min) iniciando às 07:30 (07:30 → 01:30 → 19:30 → 13:30), convertido automaticamente para UTC no YouTube.</p>
             </div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-              <select id="calendarChannelSelect" class="select" style="width:240px;" onchange="loadCalendar()"></select>
-              <button class="btn btn-primary btn-sm" onclick="autoFillSchedule()">Auto-preencher grade</button>
+              <select id="calendarChannelSelect" class="select" style="width:220px;" onchange="loadCalendar()"></select>
+              <button class="btn btn-primary btn-sm" onclick="autoFillSchedule()">Auto-preencher (Score ≥ 88)</button>
+              <button class="btn btn-sm" onclick="cancelAllScheduledPosts(88)" title="Cancela apenas posts agendados cujo clipe tem score menor que 88">Limpar score &lt; 88</button>
+              <button class="btn btn-danger btn-sm" onclick="cancelAllScheduledPosts(null)" title="Cancela TODOS os vídeos agendados">Cancelar todos agendados</button>
             </div>
           </div>
-          <p class="section-desc cal-dnd-hint">Arraste um vídeo para outro horário ou dia (se estiver ocupado, os dois trocam de lugar), ou solte sobre outro canal. Clique para editar.</p>
+          <p class="section-desc cal-dnd-hint">Arraste um vídeo para outro horário ou dia (se estiver ocupado, os dois trocam de lugar), ou solte sobre outro canal. Clique para editar. Apenas clipes com <strong>Score ≥ 88</strong> entram automaticamente.</p>
           <div id="calendarGrid" class="calendar-grid"></div>
           <div id="channelDropZone" class="channel-drop-zone">
             <span>Soltar em outro canal (mesmo horário):</span>
             <div id="channelDropChips" class="channel-drop-chips"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 3C: CHAT IA & COMPILADOS (VÍDEO LONGO 16:9 + SHORTS COMPILADOS) -->
+        <section id="view-aichat" class="view-panel">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Chat com as IAs &amp; Estúdio de Compilados</h2>
+              <p class="section-desc">Converse direto com Groq, Gemini, OpenAI ou Claude usando o contexto real dos seus melhores clipes (Score ≥ 88). Escolha um tema para gerar Vídeos Longos (16:9) ou Shorts Compilados (9:16).</p>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <select id="aiChatProvider" class="select" style="width:165px;">
+                <option value="auto" selected>Auto (Pool IA)</option>
+                <option value="groq">Groq (Llama 3.3)</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="openai">OpenAI (GPT-4o)</option>
+                <option value="anthropic">Claude (Anthropic)</option>
+              </select>
+              <button class="btn btn-sm" onclick="clearAiChatHistory()">Limpar chat</button>
+            </div>
+          </div>
+
+          <div style="display:grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap:16px; align-items:start;">
+            <!-- CHAT PANEL -->
+            <div class="card" style="display:flex; flex-direction:column; gap:12px; padding:16px; min-height:520px;">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn btn-ghost btn-sm" onclick="useAiChatPrompt('Proponha um vídeo longo compilado (16:9) e 2 shorts compilados sobre os melhores momentos de GTA 6 usando apenas clipes score >= 88')">🎬 Vídeo longo + Shorts GTA 6</button>
+                <button class="btn btn-ghost btn-sm" onclick="useAiChatPrompt('Liste os melhores clipes com score >= 88 disponíveis e sugira 3 temas fortes de compilados')">🔥 Melhores clipes ≥ 88</button>
+                <button class="btn btn-ghost btn-sm" onclick="useAiChatPrompt('Quero cancelar todos os vídeos agendados com score abaixo de 88')">🧹 Limpar agendados &lt; 88</button>
+              </div>
+
+              <div id="aiChatMessages" style="flex:1; min-height:340px; max-height:480px; overflow-y:auto; display:flex; flex-direction:column; gap:10px; padding:10px; background:var(--bg-input); border:1px solid var(--border-subtle); border-radius:8px;">
+                <div style="color:var(--text-muted); font-size:13px;">Mande um tema ou pergunta para a IA propor Vídeos Longos (16:9), Shorts Compilados (9:16) e melhorias de SEO...</div>
+              </div>
+
+              <form onsubmit="sendAiChatMessage(event)" style="display:flex; gap:8px;">
+                <input id="aiChatInput" type="text" class="input" style="flex:1;" placeholder="Ex: Faz um vídeo longo compilado das melhores fugas de polícia no GTA 6..." autocomplete="off">
+                <button type="submit" class="btn btn-primary btn-sm" id="btnSendAiChat">Enviar</button>
+              </form>
+            </div>
+
+            <!-- COMPILATIONS BUILDER & GALLERY -->
+            <div style="display:flex; flex-direction:column; gap:14px;">
+              <div class="card" style="padding:16px; display:flex; flex-direction:column; gap:10px;">
+                <h3 style="margin:0; font-size:14.5px;">Gerar Compilado por Tema</h3>
+                <input id="compThemeInput" type="text" class="input" placeholder="Tema (ex: Melhores fugas de polícia no GTA 6)">
+                <input id="compTitleInput" type="text" class="input" placeholder="Título opcional do vídeo compilado">
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <select id="compModeSelect" class="select" style="flex:1;">
+                    <option value="long_16_9">Vídeo Longo (16:9 · 1920×1080)</option>
+                    <option value="short_9_16">Short Compilado (9:16 · até 58s)</option>
+                  </select>
+                  <input id="compMinScore" type="number" class="input" value="88" min="50" max="100" style="width:92px;" title="Score mínimo dos clipes">
+                </div>
+                <button class="btn btn-primary btn-sm" id="btnBuildCompilation" onclick="buildCompilationFromForm()">Renderizar Compilado</button>
+              </div>
+
+              <div class="card" style="padding:16px; display:flex; flex-direction:column; gap:10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                  <h3 style="margin:0; font-size:14.5px;">Compilados Prontos</h3>
+                  <button class="btn btn-ghost btn-sm" onclick="loadCompilationsList()">↻ Atualizar</button>
+                </div>
+                <div id="compilationsList" style="display:flex; flex-direction:column; gap:10px; max-height:360px; overflow-y:auto;">
+                  <div style="color:var(--text-muted); font-size:12.5px;">Nenhum compilado renderizado ainda.</div>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -329,16 +492,26 @@
               <p class="section-desc">Roda 1 semana completa de variações controladas em cada canal: horários, estilos de edição, ângulos de SEO, cenas/layouts e duração dos cortes.</p>
             </div>
             <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-              <select id="expTargetChannel" class="select" style="width:210px;">
+              <select id="expTargetChannel" class="select" style="width:200px;">
                 <option value="all">Todos os canais ativos</option>
               </select>
-              <select id="expPostsPerDay" class="select" style="width:130px;">
+              <input type="date" id="expStartDate" class="input" style="width:148px; height:34px;" title="Dia de início do teste (padrão: próximo dia útil)">
+              <select id="expDurationDays" class="select" style="width:112px;" title="Duração do teste em dias">
+                <option value="3">3 dias</option>
+                <option value="5">5 dias</option>
+                <option value="7" selected>7 dias</option>
+                <option value="10">10 dias</option>
+                <option value="14">14 dias</option>
+                <option value="21">21 dias</option>
+                <option value="30">30 dias</option>
+              </select>
+              <select id="expPostsPerDay" class="select" style="width:126px;">
                 <option value="3">3 vídeos/dia</option>
                 <option value="4" selected>4 vídeos/dia</option>
                 <option value="6">6 vídeos/dia</option>
               </select>
               <button class="btn btn-primary btn-sm" id="btnLaunchExperiment" onclick="launchWeeklyExperiment()">
-                Rodar semana de teste (7 dias)
+                Iniciar Teste
               </button>
             </div>
           </div>
@@ -730,15 +903,21 @@
             <span>Arquivo <code>client_secret*.json</code> não encontrado na raiz do projeto. Baixe as credenciais OAuth 2.0 no Google Cloud Console e salve na raiz para conectar contas reais.</span>
           </div>
 
-          <div id="weightsSummaryBar" class="panel" style="display:none; margin-bottom:16px; padding:12px 16px;">
-            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
-              <div style="display:flex; align-items:center; gap:10px;">
-                <span style="font-size:12.5px; color:var(--text-secondary);">Soma dos pesos de distribuição:</span>
+          <div id="weightsSummaryBar" class="panel weights-panel" style="display:none;">
+            <div class="weights-panel-row">
+              <div class="weights-total">
+                <span class="weights-label">Soma dos canais ativos:</span>
                 <span id="weightsTotalBadge" class="badge badge-ok">100% / 100%</span>
-                <span id="weightsHint" style="font-size:12px; color:var(--text-muted); display:none;">A soma dos canais deve fechar exatamente em 100%.</span>
+                <span id="weightsHint" class="weights-hint" style="display:none;"></span>
               </div>
-              <button id="saveWeightsBtn" class="btn btn-primary btn-sm" onclick="saveAllWeights()">Salvar pesos (%)</button>
+              <div class="weights-actions">
+                <button id="fillWeightsBtn" class="btn btn-sm" onclick="rebalanceWeights('fill')" title="Reparte o que falta (ou o que sobra) na proporção dos pesos atuais">Preencher até 100%</button>
+                <button id="equalWeightsBtn" class="btn btn-sm" onclick="rebalanceWeights('equal')" title="Mesmo peso para todos os canais ativos">Dividir igualmente</button>
+                <button id="saveWeightsBtn" class="btn btn-primary btn-sm" onclick="saveAllWeights()">Salvar pesos (%)</button>
+              </div>
             </div>
+            <div id="weightsBar" class="weights-bar" aria-hidden="true"></div>
+            <p class="weights-note">Canal pausado fica com 0% e o peso dele vai para os ativos. Ao reativar, ele recebe de volta o peso que tinha.</p>
           </div>
 
           <div id="destinationsList" class="cards-grid-2"></div>
@@ -1157,6 +1336,56 @@
     </div>
   </div>
 
+  <!-- MODAL: AJUSTAR MOMENTO E VIRAR CLIPE -->
+  <div class="modal-backdrop" id="momentModal">
+    <div class="modal-card moment-modal" role="dialog" aria-modal="true" aria-labelledby="momentModalTitle">
+      <div class="modal-head">
+        <h3 id="momentModalTitle">Ajustar momento</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeMomentModal()">Fechar</button>
+      </div>
+      <div class="modal-body">
+        <div id="momentPreviewWrap" class="moment-preview">
+          <video id="momentPreviewVideo" preload="metadata" playsinline controls></video>
+          <div class="moment-preview-actions">
+            <button class="btn btn-sm" onclick="playMomentRange()">Tocar trecho</button>
+            <button class="btn btn-sm" onclick="setMomentEdgeFromVideo('start')">Início aqui</button>
+            <button class="btn btn-sm" onclick="setMomentEdgeFromVideo('end')">Fim aqui</button>
+          </div>
+        </div>
+        <p id="momentPreviewMissing" class="section-desc" hidden>O vídeo original não está no disco (só a transcrição). Dá para ajustar pelos números.</p>
+        <div class="field">
+          <label for="momentEditTitle">Título do Short</label>
+          <input id="momentEditTitle" type="text" class="input" maxlength="240">
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="momentEditStart">Início (segundos)</label>
+            <input id="momentEditStart" type="number" step="0.5" min="0" class="input input-mono" oninput="updateMomentDuration()">
+          </div>
+          <div class="field">
+            <label for="momentEditEnd">Fim (segundos)</label>
+            <input id="momentEditEnd" type="number" step="0.5" min="1" class="input input-mono" oninput="updateMomentDuration()">
+          </div>
+        </div>
+        <div id="momentEditDuration" class="section-desc"></div>
+        <div class="field">
+          <label for="momentEditCrop">Layout 9:16</label>
+          <select id="momentEditCrop" class="select">
+            <option value="">Padrão das configurações</option>
+            <option value="split_screen">Split-Screen Gamer</option>
+            <option value="blur_bg">Fundo Blur 16:9</option>
+            <option value="face_tracking">Center Crop 9:16</option>
+          </select>
+        </div>
+        <div id="momentEditError" class="form-error" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-sm" onclick="closeMomentModal()">Cancelar</button>
+        <button class="btn btn-primary btn-sm" id="btnMomentModalAccept" onclick="acceptMomentFromModal()">Virar clipe</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: ADICIONAR CANAIS FONTE -->
   <div class="modal-backdrop" id="addChannelModal">
     <div class="modal-card">
@@ -1424,5 +1653,6 @@
   <script src="/static/app.js"></script>
   <script src="/static/layout_editor.js"></script>
   <script src="/static/templates_library.js"></script>
+  <script src="/static/moments.js"></script>
 </body>
 </html>

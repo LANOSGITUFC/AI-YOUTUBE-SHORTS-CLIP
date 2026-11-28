@@ -45,19 +45,24 @@ KNOWN_GAMES = [
     ("React", ["reage", "react", "reagindo"]),
 ]
 
-SEO_SYSTEM_PROMPT = """Você é um editor humano brasileiro criando títulos e descrições REALISTAS e HONESTOS para YouTube Shorts de streamers e gamers.
+SEO_SYSTEM_PROMPT = """Você é um editor humano brasileiro especialista em canais grandes de Cortes de Lives no YouTube Shorts.
 
-REGRAS CRÍTICAS DE REALISMO (OBRIGATÓRIAS):
-- NUNCA invente fatos, sustos, brigas, recordes ou eventos que NÃO estejam explicitamente na fala transcrita ou no título original.
-- NUNCA use clickbait exagerado ou falso como "Reação intensa", "Quase caiu da cadeira", "Você não vai acreditar", "Espera até o final", "Ninguém esperava", "Momento insano", "Quebrou tudo".
-- Se o trecho for uma conversa simples ou gameplay tranquila, descreva exatamente isso de forma natural e direta — prometa apenas o que realmente acontece no corte.
-- NUNCA corte palavras no meio e NÃO use TUDO EM MAIÚSCULO.
+REGRAS OBRIGATÓRIAS:
+- Leia a transcrição do trecho e entenda O QUE REALMENTE ACONTECEU na cena (a piada, o susto, o rage, a jogada ou a conversa).
+- Ignore falas de NPCs em inglês do jogo (ex: "Here", "Back", "Season", "Reasonable", "Permanent", "Grand", "Cocaine", "Ready"). Foque no que o STREAMER disse ou viveu!
+- PROIBIDO usar templates robóticos como: "Você concordou com...", "Faria igual...", "Como o X saiu dessa? (palavra)", "A reação do X com Y", "Alanzoka · Palavra", "Em poucos segundos na live...", "Tudo parecia normal até...".
+- NUNCA corte frases no meio e NÃO use TUDO EM MAIÚSCULO.
+- Exemplos de TÍTULOS BONS (naturais, humanos e clicáveis):
+  * Alanzoka não acreditou quando o navio começou a afundar no GTA 6
+  * LipaoGamer tentou pousar o avião na praia e deu tudo errado no GTA 6
+  * Alanzoka revoltado: "Mentira que eu vou ter que roubar de novo"
+  * O plano do Paulinho no assalto a banco saiu completamente do controle
 
-Formato:
-1. "title": 28 a 68 caracteres, natural em PT-BR, fiel ao conteúdo real do corte, máximo 1 emoji (ou nenhum). Inclua o nome do streamer e/ou o jogo quando fizer sentido.
-2. "description": 1 a 2 frases curtas e realistas dando contexto verdadeiro do trecho + uma pergunta simples e natural relacionada ao assunto.
-3. "tags": lista de 12 a 15 tags de busca curtas em minúsculas (sem #), fiéis ao streamer e ao jogo.
-4. "hashtags": lista de 4 a 5 hashtags (com #), começando com #shorts + streamer + jogo + nicho.
+Formato obrigatório:
+1. "title": 32 a 72 caracteres, natural, humano e único em PT-BR (máximo 1 emoji ou nenhum).
+2. "description": 2 a 3 frases envolventes explicando a cena real do corte + 1 pergunta natural para gerar comentários.
+3. "tags": lista de 22 a 30 tags de busca em minúsculas (sem #), fiéis ao streamer, ao jogo e ao assunto real da cena.
+4. "hashtags": lista de 12 a 15 hashtags (com #), começando com #shorts + streamer + jogo + tema real + nicho gamer.
 
 Retorne APENAS JSON válido:
 {
@@ -164,6 +169,13 @@ class ViralSEOEngine:
         raw_ch = clip.video.channel.name if (clip.video and clip.video.channel) else "Streamer"
         streamer = _clean_streamer_name(raw_ch)
         video_title = clip.video.title if clip.video else ""
+        related_video_url = ""
+        if clip.video:
+            raw_url = (clip.video.url or "").strip()
+            if raw_url.startswith("http"):
+                related_video_url = raw_url
+            elif clip.video.id and not str(clip.video.id).startswith("local_"):
+                related_video_url = f"https://www.youtube.com/watch?v={clip.video.id}"
         game = _detect_game_or_topic(video_title)
         category = (clip.category or "highlight").lower()
         transcript_excerpt = self._clip_transcript_excerpt(clip)
@@ -183,9 +195,16 @@ class ViralSEOEngine:
                 transcript_excerpt=transcript_excerpt,
                 seed=(clip.id or int(clip.start_time or 1)) + nonce + (len(angle) * 17 if angle else 0),
                 style_angle=angle,
+                related_video_url=related_video_url,
             )
 
-        normalized = self._normalize_seo(result, streamer, game)
+        normalized = self._normalize_seo(
+            result,
+            streamer,
+            game,
+            related_video_url=related_video_url,
+            related_video_title=video_title,
+        )
         if angle:
             normalized["style_angle"] = angle
         return normalized
@@ -199,129 +218,152 @@ class ViralSEOEngine:
         transcript_excerpt: str,
         style_angle: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        provider = self._get_setting("AI_PROVIDER", default="offline").lower()
-        if provider == "offline":
-            return None
+        from app.services.key_pool import execute_with_key_pool, parse_api_keys
+
+        configured = self._get_setting("AI_PROVIDER", default="groq").lower()
+        provider_order: List[str] = []
+        for p in [configured, "groq", "gemini", "openai", "claude", "ollama"]:
+            if p in ("groq", "gemini", "openai", "claude", "ollama") and p not in provider_order:
+                provider_order.append(p)
 
         angle_hints = {
-            "curiosidade": "Ângulo obrigatório: CURIOSIDADE / OPEN LOOP — crie tensão sem entregar o desfecho no título.",
-            "choque_reacao": "Ângulo obrigatório: REAÇÃO / CHOQUE DIRETO — foque na expressão ou reação extrema do streamer.",
-            "pergunta_debate": "Ângulo obrigatório: PERGUNTA / DEBATE — faça uma pergunta direta no título ou gancho que provoque comentários.",
-            "direto_curto": "Ângulo obrigatório: ULTRA-CURTO — título de no máximo 42 caracteres, seco, direto ao ponto e sem enfeites.",
-            "storytelling": "Ângulo obrigatório: STORYTELLING — abra como uma mini-história ('Tudo ia bem até...', 'Em 5 segundos...').",
+            "curiosidade": "Ângulo: CURIOSIDADE — desperte curiosidade sobre o desfecho sem entregar o final.",
+            "choque_reacao": "Ângulo: REAÇÃO — destaque a reação real do streamer diante do que aconteceu.",
+            "pergunta_debate": "Ângulo: DEBATE — faça uma pergunta natural específica sobre o que aconteceu na cena (nunca genérica).",
+            "direto_curto": "Ângulo: CURTO E DIRETO — título curto (32 a 48 chars), seco e natural.",
+            "storytelling": "Ângulo: MINI-HISTÓRIA — resuma o conflito da cena em 1 frase natural.",
         }
         angle_line = f"\n{angle_hints[style_angle]}" if style_angle in angle_hints else ""
 
         user_prompt = (
             f"Streamer: {streamer}\n"
             f"Jogo/Tema: {game or 'Gameplay / Live'}\n"
-            f"Título original do vídeo: {video_title}\n"
-            f"Categoria do momento: {category}\n"
-            f"Trecho falado no corte: {transcript_excerpt or '(sem transcrição — use o contexto do título)'}"
+            f"Título da live: {video_title}\n"
+            f"Categoria: {category}\n"
+            f"Transcrição real deste corte:\n{transcript_excerpt or '(sem transcrição — use o contexto do título da live)'}"
             f"{angle_line}"
         )
 
-        try:
-            if provider == "gemini":
-                key = self._get_setting("GEMINI_API_KEY", env_fallback="GEMINI_API_KEY")
-                if not key:
-                    return None
-                model = self._get_setting("GEMINI_MODEL", default="gemini-2.5-flash")
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-                payload = {
-                    "system_instruction": {"parts": [{"text": SEO_SYSTEM_PROMPT}]},
-                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                    "generationConfig": {"temperature": 0.7, "responseMimeType": "application/json"},
-                }
-                with httpx.Client(timeout=25.0) as client:
-                    r = client.post(url, json=payload)
-                    r.raise_for_status()
-                    return _extract_json_object(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+        for provider in provider_order:
+            try:
+                if provider == "groq":
+                    raw_keys = self._get_setting("GROQ_API_KEY", env_fallback="GROQ_API_KEY")
+                    if not parse_api_keys(raw_keys):
+                        continue
+                    model = self._get_setting("GROQ_MODEL", default="llama-3.3-70b-versatile")
+                    def _call_groq(key: str):
+                        with httpx.Client(timeout=25.0) as client:
+                            r = client.post(
+                                "https://api.groq.com/openai/v1/chat/completions",
+                                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                                json={
+                                    "model": model,
+                                    "temperature": 0.75,
+                                    "messages": [
+                                        {"role": "system", "content": SEO_SYSTEM_PROMPT},
+                                        {"role": "user", "content": user_prompt},
+                                    ],
+                                },
+                            )
+                            r.raise_for_status()
+                            return _extract_json_object(r.json()["choices"][0]["message"]["content"])
+                    res, _ = execute_with_key_pool("groq", raw_keys, _call_groq)
+                    if res:
+                        return res
 
-            if provider == "groq":
-                key = self._get_setting("GROQ_API_KEY", env_fallback="GROQ_API_KEY")
-                if not key:
-                    return None
-                model = self._get_setting("GROQ_MODEL", default="llama-3.3-70b-versatile")
-                with httpx.Client(timeout=25.0) as client:
-                    r = client.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                        json={
-                            "model": model,
-                            "temperature": 0.7,
-                            "messages": [
-                                {"role": "system", "content": SEO_SYSTEM_PROMPT},
-                                {"role": "user", "content": user_prompt},
-                            ],
-                        },
-                    )
-                    r.raise_for_status()
-                    return _extract_json_object(r.json()["choices"][0]["message"]["content"])
+                elif provider == "gemini":
+                    raw_keys = self._get_setting("GEMINI_API_KEY", env_fallback="GEMINI_API_KEY")
+                    if not parse_api_keys(raw_keys):
+                        continue
+                    model = self._get_setting("GEMINI_MODEL", default="gemini-2.5-flash")
+                    def _call_gemini(key: str):
+                        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+                        payload = {
+                            "system_instruction": {"parts": [{"text": SEO_SYSTEM_PROMPT}]},
+                            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                            "generationConfig": {"temperature": 0.75, "responseMimeType": "application/json"},
+                        }
+                        with httpx.Client(timeout=25.0) as client:
+                            r = client.post(url, json=payload)
+                            r.raise_for_status()
+                            return _extract_json_object(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                    res, _ = execute_with_key_pool("gemini", raw_keys, _call_gemini)
+                    if res:
+                        return res
 
-            if provider == "openai":
-                key = self._get_setting("OPENAI_API_KEY", env_fallback="OPENAI_API_KEY")
-                if not key:
-                    return None
-                model = self._get_setting("OPENAI_MODEL", default="gpt-4o-mini")
-                with httpx.Client(timeout=25.0) as client:
-                    r = client.post(
-                        "https://api.openai.com/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                        json={
-                            "model": model,
-                            "temperature": 0.7,
-                            "messages": [
-                                {"role": "system", "content": SEO_SYSTEM_PROMPT},
-                                {"role": "user", "content": user_prompt},
-                            ],
-                        },
-                    )
-                    r.raise_for_status()
-                    return _extract_json_object(r.json()["choices"][0]["message"]["content"])
+                elif provider == "openai":
+                    raw_keys = self._get_setting("OPENAI_API_KEY", env_fallback="OPENAI_API_KEY")
+                    if not parse_api_keys(raw_keys):
+                        continue
+                    model = self._get_setting("OPENAI_MODEL", default="gpt-4o-mini")
+                    def _call_openai(key: str):
+                        with httpx.Client(timeout=25.0) as client:
+                            r = client.post(
+                                "https://api.openai.com/openai/v1/chat/completions",
+                                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                                json={
+                                    "model": model,
+                                    "temperature": 0.75,
+                                    "messages": [
+                                        {"role": "system", "content": SEO_SYSTEM_PROMPT},
+                                        {"role": "user", "content": user_prompt},
+                                    ],
+                                },
+                            )
+                            r.raise_for_status()
+                            return _extract_json_object(r.json()["choices"][0]["message"]["content"])
+                    res, _ = execute_with_key_pool("openai", raw_keys, _call_openai)
+                    if res:
+                        return res
 
-            if provider == "claude":
-                key = self._get_setting("ANTHROPIC_API_KEY", env_fallback="ANTHROPIC_API_KEY")
-                if not key:
-                    return None
-                model = self._get_setting("CLAUDE_MODEL", default="claude-3-5-haiku-latest")
-                with httpx.Client(timeout=25.0) as client:
-                    r = client.post(
-                        "https://api.anthropic.com/v1/messages",
-                        headers={
-                            "x-api-key": key,
-                            "anthropic-version": "2023-06-01",
-                            "Content-Type": "application/json",
-                        },
-                        json={
-                            "model": model,
-                            "max_tokens": 512,
-                            "system": SEO_SYSTEM_PROMPT,
-                            "messages": [{"role": "user", "content": user_prompt}],
-                        },
-                    )
-                    r.raise_for_status()
-                    return _extract_json_object(r.json()["content"][0]["text"])
+                elif provider == "claude":
+                    raw_keys = self._get_setting("ANTHROPIC_API_KEY", env_fallback="ANTHROPIC_API_KEY")
+                    if not parse_api_keys(raw_keys):
+                        continue
+                    model = self._get_setting("CLAUDE_MODEL", default="claude-3-5-haiku-latest")
+                    def _call_claude(key: str):
+                        with httpx.Client(timeout=25.0) as client:
+                            r = client.post(
+                                "https://api.anthropic.com/v1/messages",
+                                headers={
+                                    "x-api-key": key,
+                                    "anthropic-version": "2023-06-01",
+                                    "Content-Type": "application/json",
+                                },
+                                json={
+                                    "model": model,
+                                    "max_tokens": 600,
+                                    "system": SEO_SYSTEM_PROMPT,
+                                    "messages": [{"role": "user", "content": user_prompt}],
+                                },
+                            )
+                            r.raise_for_status()
+                            return _extract_json_object(r.json()["content"][0]["text"])
+                    res, _ = execute_with_key_pool("anthropic", raw_keys, _call_claude)
+                    if res:
+                        return res
 
-            if provider == "ollama":
-                base = self._get_setting("OLLAMA_URL", env_fallback="OLLAMA_URL", default="http://localhost:11434")
-                model = self._get_setting("OLLAMA_MODEL", default="llama3.1")
-                with httpx.Client(timeout=45.0) as client:
-                    r = client.post(
-                        f"{base.rstrip('/')}/api/chat",
-                        json={
-                            "model": model,
-                            "stream": False,
-                            "messages": [
-                                {"role": "system", "content": SEO_SYSTEM_PROMPT},
-                                {"role": "user", "content": user_prompt},
-                            ],
-                        },
-                    )
-                    r.raise_for_status()
-                    return _extract_json_object(r.json()["message"]["content"])
-        except Exception as exc:
-            logger.warning("SEO LLM (%s) falhou, usando motor PT-BR offline: %s", provider, exc)
+                elif provider == "ollama" and configured == "ollama":
+                    base = self._get_setting("OLLAMA_URL", env_fallback="OLLAMA_URL", default="http://localhost:11434")
+                    model = self._get_setting("OLLAMA_MODEL", default="llama3.1")
+                    with httpx.Client(timeout=45.0) as client:
+                        r = client.post(
+                            f"{base.rstrip('/')}/api/chat",
+                            json={
+                                "model": model,
+                                "stream": False,
+                                "messages": [
+                                    {"role": "system", "content": SEO_SYSTEM_PROMPT},
+                                    {"role": "user", "content": user_prompt},
+                                ],
+                            },
+                        )
+                        r.raise_for_status()
+                        res = _extract_json_object(r.json()["message"]["content"])
+                        if res:
+                            return res
+            except Exception as exc:
+                logger.warning("SEO LLM (%s) falhou, tentando próximo provedor: %s", provider, exc)
 
         return None
 
@@ -333,6 +375,35 @@ class ViralSEOEngine:
             return s
         return s[:max_len].rsplit(" ", 1)[0].strip(" -|:;,.")
 
+    @staticmethod
+    def _looks_english_npc_line(text: str) -> bool:
+        low = f" {(text or '').lower()} "
+        en_markers = (" the ", " you ", " your ", " we're ", " i'm ", " going to ", " don't ", " here ", " back ", " season ", " reasonable ", " permanent ", " over there ", " friend ", " ready")
+        pt_markers = (" que ", " não ", " nao ", " mano", " velho", " cara", " pra ", " tá ", " ta ", " eu ", " você ", " voce ", " gente ", " aqui ", " isso ", " esse ", " essa ", " meu ", " minha ", " porra", " caralho")
+        en_hits = sum(1 for m in en_markers if m in low)
+        pt_hits = sum(1 for m in pt_markers if m in low)
+        return en_hits >= 1 and pt_hits == 0
+
+    def _extract_spoken_keywords(self, text: str) -> List[str]:
+        stop = {
+            "para", "como", "mais", "muito", "isso", "esse", "essa", "aqui", "agora",
+            "tava", "estava", "entao", "então", "porque", "quando", "onde", "quem",
+            "qual", "sobre", "tudo", "nada", "cara", "mano", "gente", "você", "voce",
+            "eles", "elas", "nosso", "nossa", "pelo", "pela", "comigo", "ainda", "assim",
+            "pode", "fazer", "feito", "dessa", "desse", "disso", "mesmo", "nunca",
+            "here", "back", "season", "reasonable", "permanent", "grand", "cocaine",
+            "ready", "going", "kill", "friend", "forget", "upstairs", "looking", "over",
+            "there", "your", "knees", "chum", "bucket", "hurry", "with", "that", "means",
+            "open", "again", "just", "from", "this", "they", "have", "what", "when",
+        }
+        words = re.findall(r"[A-Za-zÀ-ÿ0-9]{4,}", (text or "").lower())
+        freq: Dict[str, int] = {}
+        for w in words:
+            if w in stop or w.isdigit():
+                continue
+            freq[w] = freq.get(w, 0) + 1
+        return [w for w, _ in sorted(freq.items(), key=lambda kv: (-kv[1], -len(kv[0])))[:10]]
+
     def _build_smart_ptbr_seo(
         self,
         streamer: str,
@@ -342,110 +413,141 @@ class ViralSEOEngine:
         transcript_excerpt: str,
         seed: int = 1,
         style_angle: Optional[str] = None,
+        related_video_url: str = "",
     ) -> Dict[str, Any]:
         rng = random.Random(seed)
         in_game = f" no {game}" if (game and game != "React") else (" reagindo" if game == "React" else " na live")
 
-        # Extrai um resumo limpo do título original (sem emojis exagerados / sem gritaria)
         clean_vt = re.sub(r"#[A-Za-zÀ-ÿ0-9_]+", "", video_title or "")
         clean_vt = re.sub(r"\s+", " ", clean_vt).strip(" -|!?:")
-        # Converte frases inteiras em CAPS para formato normal legível
         if clean_vt and sum(1 for c in clean_vt if c.isupper()) > len(clean_vt) * 0.55:
             clean_vt = clean_vt.capitalize()
-        topic = self._clean_word_truncate(clean_vt, 44)
+        topic = self._clean_word_truncate(clean_vt, 46)
 
-        # Extrai trecho curto real falado na transcrição se disponível e legível
+        # Escolhe apenas frases COMPLETAS em português faladas pelo streamer (ignora NPCs em inglês!)
+        sentences = [
+            s.strip() for s in re.split(r"[.!?\n]+", transcript_excerpt or "")
+            if 16 <= len(s.strip()) <= 66 and not self._looks_english_npc_line(s)
+        ]
         spoken_snippet = ""
-        if transcript_excerpt and len(transcript_excerpt.strip()) >= 14:
-            first_sent = re.split(r"[.!?\n]", transcript_excerpt.strip())[0].strip()
-            if 12 <= len(first_sent) <= 58:
-                spoken_snippet = self._clean_word_truncate(first_sent, 46)
+        if sentences:
+            chosen_s = sentences[seed % len(sentences)]
+            # Só usa se não cortar no meio (termina limpo)
+            spoken_snippet = self._clean_word_truncate(chosen_s, 48)
+
+        spoken_kws = self._extract_spoken_keywords(f"{transcript_excerpt} {video_title}")
 
         if spoken_snippet:
-            base_candidates = [
+            pool = [
                 f'{streamer}{in_game}: "{spoken_snippet}"',
-                f"{streamer} — {spoken_snippet}",
-                f"{spoken_snippet} ({streamer}{in_game})",
+                f'"{spoken_snippet}" — {streamer}{in_game}',
+                f'{streamer} mandou essa{in_game}: "{self._clean_word_truncate(spoken_snippet, 36)}"',
+                f'{spoken_snippet} ({streamer}{in_game})',
             ]
         elif topic:
-            base_candidates = [
-                f"{streamer}: {topic}",
-                f"Trecho da live do {streamer} — {topic}",
-                f"{topic} | {streamer}",
+            pool = [
+                f"{streamer}{in_game}: {topic}",
+                f"{topic} — {streamer}",
+                f"Melhor momento do {streamer}{in_game}: {self._clean_word_truncate(topic, 34)}",
             ]
         else:
-            base_candidates = [
-                f"Trecho da gameplay do {streamer}{in_game}",
+            pool = [
+                f"Melhor momento do {streamer}{in_game}",
                 f"Corte da live do {streamer}{in_game}",
-                f"{streamer} jogando{in_game}",
             ]
 
-        angle_templates = {
-            "curiosidade": [
-                f"{streamer}: {topic}" if topic else f"Trecho da live do {streamer}{in_game}",
-                f"Como o {streamer} resolveu isso{in_game}",
-            ],
-            "choque_reacao": [
-                f"A reação do {streamer}{in_game}",
-                f"{streamer} reagindo{in_game}: {topic}" if topic else f"{streamer} ao vivo{in_game}",
-            ],
-            "pergunta_debate": [
-                f"O que você faria no lugar do {streamer}{in_game}?",
-                f"Você concordou com o {streamer} nessa?{in_game}",
-            ],
-            "direto_curto": [
-                f"{streamer}{in_game}",
-                f"{streamer}: {self._clean_word_truncate(topic, 26)}" if topic else f"Corte do {streamer}",
-            ],
-            "storytelling": [
-                f"Momento da live do {streamer}{in_game}",
-                f"Trecho da gameplay do {streamer}: {self._clean_word_truncate(topic, 32)}" if topic else f"Gameplay do {streamer}{in_game}",
-            ],
-        }
-
-        pool = angle_templates.get(style_angle or "") or base_candidates
-        title = self._clean_word_truncate(rng.choice(pool), 42 if style_angle == "direto_curto" else 70)
+        title = self._clean_word_truncate(rng.choice(pool), 48 if style_angle == "direto_curto" else 72)
 
         context_line = (
-            f"Trecho da live de {streamer}{in_game}."
-            if game
-            else f"Trecho recente da live de {streamer}."
+            f"Corte selecionado da live de {streamer}{in_game}"
+            + (f" — {topic}." if topic else ".")
         )
-        cta_line = "O que você achou desse momento? Comenta aí."
-        description = f"{context_line} {cta_line}\n\nCréditos: {streamer}"
+        cta_line = rng.choice([
+            "O que você achou desse momento? Comenta aí embaixo!",
+            "Você faria diferente nessa jogada? Deixa sua opinião nos comentários!",
+            "Se curtiu o corte, deixa o like e se inscreve para mais momentos de lives!",
+        ])
+        description = f"{context_line}\n{cta_line}"
 
         streamer_low = streamer.lower()
         tags = [
             streamer_low,
             f"cortes {streamer_low}",
             f"{streamer_low} live",
-            f"gameplay {streamer_low}",
+            f"{streamer_low} cortes",
+            f"{streamer_low} gameplay",
+            f"melhores momentos {streamer_low}",
             "cortes de lives",
+            "cortes de streamers",
             "clips gamers",
+            "clips brasil",
             "youtube shorts",
             "shorts brasil",
-            "gameplay",
+            "shorts gamer",
+            "gameplay brasil",
+            "melhores momentos",
+            "lives brasil",
+            "twitch brasil",
+            "gaming br",
         ]
         if game:
             g_low = game.lower()
-            tags.extend([g_low, f"{g_low} brasil", f"{streamer_low} {g_low}", f"cortes {g_low}"])
+            tags.extend([
+                g_low,
+                f"{g_low} brasil",
+                f"{g_low} gameplay",
+                f"{g_low} shorts",
+                f"{streamer_low} {g_low}",
+                f"cortes {g_low}",
+                f"melhores momentos {g_low}",
+            ])
+        for kw in spoken_kws[:8]:
+            tags.append(kw)
+            if game:
+                tags.append(f"{game.lower()} {kw}")
 
-        hashtags = ["#shorts", f"#{_slug_tag(streamer)}"]
+        hashtags = [
+            "#shorts",
+            f"#{_slug_tag(streamer)}",
+            f"#cortes{_slug_tag(streamer)}",
+        ]
         if game:
-            hashtags.append(f"#{_slug_tag(game)}")
-        hashtags.extend(["#cortes", "#gaming"])
+            g_slug = _slug_tag(game)
+            hashtags.extend([f"#{g_slug}", f"#{g_slug}brasil", f"#{g_slug}gameplay"])
+        for kw in spoken_kws[:4]:
+            ks = _slug_tag(kw)
+            if ks and len(ks) >= 4:
+                hashtags.append(f"#{ks}")
+        hashtags.extend([
+            "#cortes",
+            "#cortesdelives",
+            "#gaming",
+            "#gameplay",
+            "#clips",
+            "#streamer",
+            "#youtubeshorts",
+            "#viral",
+        ])
 
         return {
             "title": title,
             "description": description,
             "tags": tags,
             "hashtags": hashtags,
+            "related_video_url": related_video_url,
         }
 
-    def _normalize_seo(self, raw: Dict[str, Any], streamer: str, game: str) -> Dict[str, Any]:
-        title = self._clean_word_truncate(str(raw.get("title") or f"Trecho da live de {streamer}"), 76)
+    def _normalize_seo(
+        self,
+        raw: Dict[str, Any],
+        streamer: str,
+        game: str,
+        related_video_url: str = "",
+        related_video_title: str = "",
+    ) -> Dict[str, Any]:
+        title = self._clean_word_truncate(str(raw.get("title") or f"Corte da live de {streamer}"), 76)
 
-        description = str(raw.get("description") or f"Corte de {streamer}.").strip()[:1200]
+        base_desc = str(raw.get("description") or f"Corte da live de {streamer}.").strip()[:1400]
 
         raw_tags = raw.get("tags") or []
         if isinstance(raw_tags, str):
@@ -454,11 +556,38 @@ class ViralSEOEngine:
         clean_tags: List[str] = []
         for t in raw_tags:
             ct = str(t).strip().lstrip("#").lower()
-            if ct and ct not in seen_t:
+            if ct and len(ct) <= 45 and ct not in seen_t:
                 seen_t.add(ct)
                 clean_tags.append(ct)
-        if not clean_tags:
-            clean_tags = [streamer.lower(), "cortes", "gaming", "youtube shorts"]
+        # Garante conjunto robusto de tags (20-30 tags)
+        fallback_tags = [
+            streamer.lower(),
+            f"cortes {streamer.lower()}",
+            f"{streamer.lower()} live",
+            "cortes de lives",
+            "clips gamers",
+            "youtube shorts",
+            "shorts brasil",
+            "gameplay brasil",
+            "melhores momentos",
+            "streamers brasil",
+            "gaming br",
+        ]
+        if game:
+            fallback_tags.extend([game.lower(), f"{game.lower()} brasil", f"{streamer.lower()} {game.lower()}", f"cortes {game.lower()}"])
+        for ft in fallback_tags:
+            if ft not in seen_t:
+                seen_t.add(ft)
+                clean_tags.append(ft)
+
+        # Limita tags respeitando o teto oficial do YouTube (500 chars combinados, até 30 tags)
+        yt_tags: List[str] = []
+        total_tag_chars = 0
+        for t in clean_tags[:30]:
+            if total_tag_chars + len(t) + 2 > 460:
+                break
+            yt_tags.append(t)
+            total_tag_chars += len(t) + 2
 
         raw_hash = raw.get("hashtags") or []
         if isinstance(raw_hash, str):
@@ -470,17 +599,43 @@ class ViralSEOEngine:
             if slug and slug not in seen_h:
                 seen_h.add(slug)
                 clean_hash.append(f"#{slug}")
-        if "#shorts" not in clean_hash:
-            clean_hash.insert(0, "#shorts")
-        clean_hash = clean_hash[:6]  # 3 a 6 hashtags é o ponto ótimo do algoritmo do YouTube Shorts
+        must_hash = ["#shorts", f"#{_slug_tag(streamer)}", "#cortes", "#cortesdelives", "#gaming", "#gameplay", "#clips", "#youtubeshorts"]
+        if game:
+            must_hash.insert(2, f"#{_slug_tag(game)}")
+            must_hash.insert(3, f"#{_slug_tag(game)}brasil")
+        for mh in must_hash:
+            if mh and mh != "#" and mh not in seen_h:
+                seen_h.add(mh)
+                clean_hash.append(mh)
+        if "#shorts" in clean_hash:
+            clean_hash.remove("#shorts")
+        clean_hash.insert(0, "#shorts")
+        clean_hash = clean_hash[:15]
+
+        # Monta descrição completa com Vídeo Longo Relacionado + Créditos + Bloco de Tags + 12-15 Hashtags
+        desc_parts = [base_desc]
+        rel_url = (related_video_url or raw.get("related_video_url") or "").strip()
+        if rel_url and rel_url not in base_desc:
+            rel_label = self._clean_word_truncate(related_video_title, 70) if related_video_title else "Assista ao vídeo completo"
+            desc_parts.append(f"🎬 Vídeo longo relacionado ({rel_label}):\n{rel_url}")
+        if f"Créditos: {streamer}" not in base_desc:
+            desc_parts.append(f"📌 Créditos: {streamer}")
+        tags_csv = ", ".join(yt_tags)
+        hashtags_str = " ".join(clean_hash)
+        if "Tags:" not in base_desc:
+            desc_parts.append(f"🔎 Tags: {tags_csv}")
+        if hashtags_str not in base_desc:
+            desc_parts.append(hashtags_str)
+        full_description = "\n\n".join(p for p in desc_parts if p).strip()[:4500]
 
         return {
             "title": title,
-            "description": description,
-            "tags": clean_tags[:15],
-            "tags_csv": ", ".join(clean_tags[:15]),
+            "description": full_description,
+            "tags": yt_tags,
+            "tags_csv": tags_csv,
             "hashtags": clean_hash,
-            "hashtags_str": " ".join(clean_hash),
+            "hashtags_str": hashtags_str,
+            "related_video_url": rel_url,
             "detected_streamer": streamer,
             "detected_game": game,
         }

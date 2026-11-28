@@ -2,10 +2,12 @@
 
 const VIEW_TITLES = {
   clips: 'Clipes 9:16',
+  moments: 'Melhores Momentos',
   queue: 'Fila & Esteira',
   calendar: 'Agenda Semanal (4/dia × 7 dias)',
   experiments: 'Laboratório 7 Dias — Testes A/B por Canal',
   analytics: 'Analytics Real, BGM & Google Drive',
+  aichat: 'Chat com as IAs & Estúdio de Compilados',
   timeline: 'Inspetor de Deduplicação & Linha do Tempo',
   presets: 'Estilo de Legendas & Presets',
   templates: 'Biblioteca de Templates',
@@ -105,10 +107,12 @@ function switchView(view) {
 
 function refreshCurrentView() {
   if (currentView === 'clips') loadClips();
+  else if (currentView === 'moments') loadMomentsView();
   else if (currentView === 'queue') loadVideosTable();
   else if (currentView === 'calendar') loadCalendar();
   else if (currentView === 'experiments') loadExperimentsView();
   else if (currentView === 'analytics') loadAnalyticsAndStorageView();
+  else if (currentView === 'aichat') loadAiChatView();
   else if (currentView === 'timeline') loadVideosForTimeline();
   else if (currentView === 'presets') {
     loadSettingsIntoUI();
@@ -142,6 +146,7 @@ function applyStatusData(data) {
   setText('navCountClips', data.clips_total ?? 0);
   setText('navCountScheduled', data.scheduled_posts ?? 0);
   setText('navCountDest', data.destination_channels ?? 0);
+  setText('navCountMoments', data.moments_suggested ?? 0);
 
   if (data.pipeline) {
     renderPipelineLive(data.pipeline);
@@ -206,7 +211,8 @@ function handleRealtimeStatusPayload(data) {
   const modalOpen = Boolean(
     document.getElementById('editPostModal')?.classList.contains('open') ||
     document.getElementById('editClipModal')?.classList.contains('open') ||
-    document.getElementById('wordsEditorModal')?.classList.contains('open')
+    document.getElementById('wordsEditorModal')?.classList.contains('open') ||
+    document.getElementById('momentModal')?.classList.contains('open')
   );
   if (lastSnapshot && lastSnapshot !== snap && !dndActive && !modalOpen) {
     refreshCurrentView();
@@ -816,21 +822,28 @@ async function loadCalendar() {
         </div>
         <div class="cal-slots">
           ${day.slots.map((s) => {
-            const isExternal = Boolean(s.is_external || (s.is_filled && !s.post_id));
-            const stLabel = s.is_simulated ? 'SIMULADO'
+            const isExpReserved = Boolean(s.is_experiment_reserved || s.status === 'experiment_reserved');
+            const isExternal = Boolean(!isExpReserved && (s.is_external || (s.is_filled && !s.post_id)));
+            const isExpPost = Boolean(s.is_experiment && !isExpReserved);
+            const baseLabel = s.is_simulated ? 'SIMULADO'
+              : isExpReserved ? 'LAB RESERVADO'
               : isExternal ? 'YT EXTERNO'
               : s.status === 'scheduled_on_youtube' ? 'NO YOUTUBE'
               : s.status === 'awaiting_oauth' ? 'SEM OAUTH'
               : s.status === 'pending' ? 'AGENDADO'
               : s.status === 'failed' ? 'ERRO'
               : 'VAGO';
-            const movable = s.is_filled && !isExternal && (EDITABLE_POST_STATUSES.includes(s.status) || s.is_simulated);
-            const stCls = s.status === 'scheduled_on_youtube' ? 'badge-ok'
+            const stLabel = isExpPost ? `LAB · ${baseLabel}` : baseLabel;
+            const movable = s.is_filled && !isExternal && !isExpReserved && (EDITABLE_POST_STATUSES.includes(s.status) || s.is_simulated);
+            const stCls = isExpReserved ? 'badge-warn'
+              : s.status === 'scheduled_on_youtube' ? 'badge-ok'
               : s.status === 'awaiting_oauth' ? 'badge-warn'
               : s.status === 'failed' ? 'badge-err'
               : s.is_filled ? 'badge-info' : '';
             const safeYtUrl = s.youtube_url ? esc(s.youtube_url) : '';
             const clickAttr = !s.is_filled ? ''
+              : isExpReserved
+                ? `onclick="switchView('experiments')" title="Horário reservado no Lab de Testes — clique para abrir o Lab"`
               : isExternal
                 ? (safeYtUrl
                     ? `onclick="window.open('${safeYtUrl}', '_blank', 'noopener')" title="Vídeo agendado diretamente no YouTube — clique para abrir"`
@@ -848,10 +861,12 @@ async function loadCalendar() {
                 ${s.is_filled && s.clip ? `
                   <div class="cal-slot-title" title="${esc(s.clip.title)}">${esc(s.clip.title)}</div>
                   <div class="cal-slot-foot">
-                    ${isExternal
-                      ? `<span>YouTube Studio</span>${safeYtUrl ? `<a class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px; text-decoration:none;" href="${safeYtUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Abrir ↗</a>` : ''}`
-                      : `<span>${esc(s.clip.duration)}s · S${esc(s.clip.score)}</span>
-                         <button class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px;" onclick="event.stopPropagation(); removeScheduledPost(${Number(s.post_id)})">Remover</button>`
+                    ${isExpReserved
+                      ? `<span>Lab de Testes</span><button class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px;" onclick="event.stopPropagation(); switchView('experiments')">Abrir Lab</button>`
+                      : isExternal
+                        ? `<span>YouTube Studio</span>${safeYtUrl ? `<a class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px; text-decoration:none;" href="${safeYtUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Abrir ↗</a>` : ''}`
+                        : `<span>${esc(s.clip.duration)}s · S${esc(s.clip.score)}</span>
+                           <button class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px;" onclick="event.stopPropagation(); removeScheduledPost(${Number(s.post_id)})">Remover</button>`
                     }
                   </div>
                 ` : '<div style="font-size:11px; color:var(--text-muted);">Horário disponível</div>'}
@@ -1478,50 +1493,61 @@ async function loadDestinations() {
     }
 
     if (summaryBar) summaryBar.style.display = 'block';
-    container.innerHTML = channels.map((c) => `
-      <article class="channel-card ${c.is_active ? '' : 'paused'}">
+    destChannelsCache = channels;
+    container.innerHTML = channels.map((c) => {
+      const paused = !c.is_active;
+      const kept = c.paused_weight ?? 0;
+      return `
+      <article class="channel-card dest-card ${paused ? 'paused' : ''}" data-dest-card="${c.id}">
         <div class="channel-card-head">
-          <div>
-            <div style="font-weight:600; font-size:14px;">${esc(c.name)}</div>
-            <div class="input-mono" style="font-size:11px; color:var(--text-muted); margin-top:2px;">
+          <div style="min-width:0;">
+            <div class="dest-name">${esc(c.name)}</div>
+            <div class="input-mono dest-sub">
               ${esc(c.youtube_channel_id || 'Aguardando autorização OAuth')}
             </div>
           </div>
-          <span class="badge ${c.has_token ? 'badge-ok' : 'badge-warn'}">
-            ${c.has_token ? 'OAuth Ativo' : 'Sem Token'}
-          </span>
+          <div class="dest-badges">
+            ${paused ? '<span class="badge badge-warn">Pausado</span>' : ''}
+            <span class="badge ${c.has_token ? 'badge-ok' : 'badge-warn'}">
+              ${c.has_token ? 'OAuth Ativo' : 'Sem Token'}
+            </span>
+          </div>
         </div>
 
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:12px; color:var(--text-secondary);">
-          <span>Meta: <strong style="color:var(--text-primary);">${esc(c.daily_post_limit)}/dia</strong></span>
-          <span>Agendados: <strong class="input-mono" style="color:var(--text-primary);">${esc(c.scheduled_count)}</strong></span>
-          <div style="display:flex; align-items:center; gap:6px;">
-            <label for="weightInput-${c.id}" style="color:var(--text-secondary);">Peso:</label>
-            <input
-              data-channel-id="${c.id}"
-              id="weightInput-${c.id}"
-              type="number"
-              min="0"
-              max="100"
-              value="${c.weight ?? 0}"
-              oninput="updateWeightSummary()"
-              class="input input-mono weight-input"
-              style="width:68px; padding:4px 6px; text-align:center;"
-            >
-            <span class="input-mono">%</span>
+        <div class="dest-stats">
+          <span>Meta: <strong>${esc(c.daily_post_limit)}/dia</strong></span>
+          <span>Agendados: <strong class="input-mono">${esc(c.scheduled_count)}</strong></span>
+          <div class="dest-weight">
+            <label for="weightInput-${c.id}">Peso:</label>
+            ${paused
+              ? `<span class="input-mono dest-weight-kept" title="Peso guardado: volta quando o canal for reativado">0% <small>(volta com ${esc(kept)}%)</small></span>`
+              : `<input
+                  data-channel-id="${c.id}"
+                  id="weightInput-${c.id}"
+                  type="number"
+                  inputmode="numeric"
+                  min="0"
+                  max="100"
+                  value="${c.weight ?? 0}"
+                  oninput="updateWeightSummary()"
+                  class="input input-mono weight-input"
+                ><span class="input-mono">%</span>`}
           </div>
         </div>
 
         <div class="channel-card-foot">
           <button class="btn btn-sm" onclick="toggleDestination(${c.id})">
-            ${c.is_active ? 'Pausar canal' : 'Ativar canal'}
+            ${paused ? 'Reativar canal' : 'Pausar canal'}
           </button>
           <a class="btn btn-sm" href="/api/auth/youtube/login?channel_name=${encodeURIComponent(c.name)}">
             ${c.has_token ? 'Reconectar OAuth' : 'Conectar OAuth'}
           </a>
+          <button class="btn btn-sm btn-danger" data-delete-dest="${c.id}" onclick="deleteDestination(${c.id}, this)">
+            Apagar conta
+          </button>
         </div>
-      </article>
-    `).join('');
+      </article>`;
+    }).join('');
 
     updateWeightSummary();
   } catch (e) {
@@ -1529,32 +1555,88 @@ async function loadDestinations() {
   }
 }
 
+let destChannelsCache = [];
+
+function readWeightInputs() {
+  return Array.from(document.querySelectorAll('.weight-input')).map((el) => ({
+    el,
+    id: el.getAttribute('data-channel-id'),
+    value: Math.max(0, Math.min(100, parseInt(el.value || '0', 10) || 0)),
+  }));
+}
+
+/* Inteiros que somam exatamente `total` (maior resto), igual ao backend. */
+function largestRemainder(shares, total) {
+  const keys = Object.keys(shares);
+  if (!keys.length) return {};
+  let sum = keys.reduce((a, k) => a + Math.max(0, shares[k]), 0);
+  const base = sum > 0 ? shares : Object.fromEntries(keys.map((k) => [k, 1]));
+  if (sum <= 0) sum = keys.length;
+  const exact = Object.fromEntries(keys.map((k) => [k, (Math.max(0, base[k]) * total) / sum]));
+  const out = Object.fromEntries(keys.map((k) => [k, Math.floor(exact[k])]));
+  let missing = total - keys.reduce((a, k) => a + out[k], 0);
+  keys
+    .slice()
+    .sort((a, b) => (exact[b] - out[b]) - (exact[a] - out[a]) || Number(a) - Number(b))
+    .slice(0, missing)
+    .forEach((k) => { out[k] += 1; });
+  return out;
+}
+
 function updateWeightSummary() {
-  const inputs = Array.from(document.querySelectorAll('.weight-input'));
-  const total = inputs.reduce((acc, el) => acc + Math.max(0, Math.min(100, parseInt(el.value || '0', 10) || 0)), 0);
+  const rows = readWeightInputs();
+  const total = rows.reduce((acc, r) => acc + r.value, 0);
   const badge = document.getElementById('weightsTotalBadge');
   const hint = document.getElementById('weightsHint');
   const btn = document.getElementById('saveWeightsBtn');
+  const fillBtn = document.getElementById('fillWeightsBtn');
+  const eqBtn = document.getElementById('equalWeightsBtn');
   if (!badge || !btn) return;
 
   badge.textContent = `${total}% / 100%`;
-  if (total === 100) {
-    badge.className = 'badge badge-ok';
-    if (hint) hint.style.display = 'none';
-    btn.disabled = false;
-  } else {
-    badge.className = 'badge badge-err';
-    if (hint) hint.style.display = 'inline';
-    btn.disabled = true;
+  const ok = total === 100;
+  badge.className = `badge ${ok ? 'badge-ok' : 'badge-err'}`;
+  if (hint) {
+    hint.style.display = ok || !rows.length ? 'none' : 'inline';
+    hint.textContent = total < 100 ? `Faltam ${100 - total}% para fechar 100%.` : `Passou ${total - 100}% de 100%.`;
   }
+  btn.disabled = !ok || !rows.length;
+  if (fillBtn) {
+    fillBtn.disabled = ok || !rows.length;
+    fillBtn.textContent = total > 100 ? 'Ajustar para 100%' : 'Preencher até 100%';
+  }
+  if (eqBtn) eqBtn.disabled = !rows.length;
+  renderWeightsBar(rows, total);
 }
 
-async function saveAllWeights() {
-  const inputs = Array.from(document.querySelectorAll('.weight-input'));
-  const weights = {};
-  for (const el of inputs) {
-    weights[el.getAttribute('data-channel-id')] = Math.max(0, Math.min(100, parseInt(el.value || '0', 10) || 0));
+function renderWeightsBar(rows, total) {
+  const bar = document.getElementById('weightsBar');
+  if (!bar) return;
+  const names = Object.fromEntries(destChannelsCache.map((c) => [String(c.id), c.name]));
+  const scale = Math.max(100, total);
+  bar.innerHTML = rows
+    .filter((r) => r.value > 0)
+    .map((r, i) => `<span class="weights-bar-seg seg-${i % 6}" style="width:${(r.value / scale) * 100}%" title="${esc(names[r.id] || '')}: ${r.value}%">${r.value >= 8 ? `${r.value}%` : ''}</span>`)
+    .join('');
+}
+
+async function rebalanceWeights(mode) {
+  const rows = readWeightInputs();
+  if (!rows.length) {
+    showToast('Nenhum canal ativo para receber peso.', 'error');
+    return;
   }
+  const shares = Object.fromEntries(rows.map((r) => [r.id, mode === 'equal' ? 1 : r.value]));
+  const next = largestRemainder(shares, 100);
+  rows.forEach((r) => { r.el.value = next[r.id]; });
+  updateWeightSummary();
+  await saveAllWeights(mode === 'equal' ? 'Peso dividido igualmente entre os canais ativos.' : 'Pesos completados até 100%.');
+}
+
+async function saveAllWeights(successMsg) {
+  const weights = {};
+  for (const r of readWeightInputs()) weights[r.id] = r.value;
+  if (!Object.keys(weights).length) return;
   try {
     const res = await fetch('/api/destination-channels/weights', {
       method: 'PUT',
@@ -1566,10 +1648,43 @@ async function saveAllWeights() {
       showToast(data.detail || 'Erro ao salvar pesos.', 'error');
       return;
     }
-    showToast('Distribuição de pesos salva (100%).', 'success');
+    showToast(typeof successMsg === 'string' ? successMsg : 'Distribuição de pesos salva (100%).', 'success');
     loadDestinations();
   } catch (e) {
     showToast('Erro de rede ao salvar pesos.', 'error');
+  }
+}
+
+/* Apagar pede um segundo toque no mesmo botão (sem janela de confirmação do navegador). */
+async function deleteDestination(channelId, btn) {
+  if (btn && btn.dataset.armed !== '1') {
+    btn.dataset.armed = '1';
+    btn.textContent = 'Toque de novo para apagar';
+    btn.classList.add('armed');
+    clearTimeout(btn._disarm);
+    btn._disarm = setTimeout(() => {
+      btn.dataset.armed = '';
+      btn.textContent = 'Apagar conta';
+      btn.classList.remove('armed');
+    }, 4000);
+    return;
+  }
+  if (btn) { clearTimeout(btn._disarm); btn.disabled = true; }
+  try {
+    const res = await fetch(`/api/destination-channels/${channelId}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || 'Erro ao apagar a conta.', 'error');
+      if (btn) btn.disabled = false;
+      return;
+    }
+    const extra = data.scheduled_posts_removed ? ` ${data.scheduled_posts_removed} agendamento(s) removido(s).` : '';
+    showToast(`Conta "${data.name}" apagada. Peso repartido entre os canais ativos.${extra}`, 'success');
+    loadDestinations();
+    fetchStatus();
+  } catch (e) {
+    showToast('Erro de rede ao apagar a conta.', 'error');
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1577,7 +1692,10 @@ async function toggleDestination(channelId) {
   try {
     const res = await fetch(`/api/destination-channels/${channelId}/toggle`, { method: 'PATCH' });
     if (res.ok) {
-      showToast('Status da conta atualizado.', 'success');
+      const data = await res.json();
+      showToast(data.is_active
+        ? 'Canal reativado com o peso que tinha antes. Os outros foram reajustados.'
+        : 'Canal pausado. O peso dele foi repartido entre os canais ativos.', 'success');
       loadDestinations();
       fetchStatus();
     }
@@ -2160,6 +2278,11 @@ async function loadExperimentsView() {
       sel.value = hasPrev ? prev : 'all';
     }
 
+    const startEl = document.getElementById('expStartDate');
+    if (startEl && !startEl.value) {
+      startEl.value = _nextBusinessDayIso();
+    }
+
     const listEl = document.getElementById('experimentsCardsList');
     if (!listEl) return;
 
@@ -2203,9 +2326,24 @@ async function loadExperimentsView() {
   }
 }
 
+function _nextBusinessDayIso() {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  while (d.getDay() === 0 || d.getDay() === 6) {
+    d.setDate(d.getDate() + 1);
+  }
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 async function launchWeeklyExperiment() {
   const chVal = document.getElementById('expTargetChannel')?.value || 'all';
   const postsPerDay = Number(document.getElementById('expPostsPerDay')?.value || 4);
+  const durationDays = Number(document.getElementById('expDurationDays')?.value || 7);
+  const startDateInput = document.getElementById('expStartDate');
+  const startDate = (startDateInput?.value || '').trim() || _nextBusinessDayIso();
   const btn = document.getElementById('btnLaunchExperiment');
   if (btn) { btn.disabled = true; btn.textContent = 'Gerando matriz...'; }
   try {
@@ -2214,26 +2352,27 @@ async function launchWeeklyExperiment() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         channel_id: chVal === 'all' ? 'all' : Number(chVal),
-        days: 7,
+        days: durationDays,
+        start_date: startDate,
         posts_per_day: postsPerDay,
         auto_fill: true,
         apply_variants: true,
-        include_analyzed: false,
+        include_analyzed: true,
       }),
     });
     const data = await res.json();
     if (!res.ok) {
-      showToast(data.detail || 'Erro ao iniciar semana de teste.', 'error');
+      showToast(data.detail || 'Erro ao iniciar teste.', 'error');
       return;
     }
     const first = data.experiments?.[0];
     if (first?.id) activeExperimentId = first.id;
-    showToast(`Semana de teste iniciada em ${data.count} canal(is)!`, 'success');
+    showToast(`Teste de ${durationDays} dia(s) iniciado a partir de ${startDate} em ${data.count} canal(is)!`, 'success');
     await loadExperimentsView();
   } catch (e) {
     showToast('Erro de rede ao lançar experimento.', 'error');
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Rodar semana de teste (7 dias)'; }
+    if (btn) { btn.disabled = false; btn.textContent = 'Iniciar Teste'; }
   }
 }
 
@@ -2890,3 +3029,215 @@ async function cleanVideosAndClipsOnly() {
     if (btn) { btn.disabled = false; btn.textContent = 'Limpar vídeos e clipes'; }
   }
 }
+
+/* ==========================================
+   CANCELAR AGENDADOS EM MASSA + CHAT IA + COMPILADOS
+   ========================================== */
+
+let _aiChatActionCache = [];
+
+async function cancelAllScheduledPosts(onlyBelowScore = null) {
+  const msg = onlyBelowScore != null
+    ? `Cancelar todos os vídeos agendados com Score abaixo de ${onlyBelowScore}?`
+    : 'Cancelar TODOS os vídeos agendados em todos os canais?\n\nOs clipes continuam salvos em Clipes 9:16 e apenas clipes com Score ≥ 88 voltarão a ser agendados automaticamente.';
+  if (!confirm(msg)) return;
+  try {
+    const res = await fetch('/api/scheduler/cancel-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ only_below_score: onlyBelowScore, delete_from_youtube: false }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.detail || 'Erro ao cancelar agendamentos.', 'error');
+      return;
+    }
+    showToast(`${data.cancelled_count || 0} agendamento(s) cancelado(s)!`, 'success');
+    await Promise.all([loadCalendar(), fetchStatus()]);
+  } catch (e) {
+    showToast('Erro de rede ao cancelar agendamentos.', 'error');
+  }
+}
+
+async function loadAiChatView() {
+  try {
+    const [histRes] = await Promise.all([
+      fetch('/api/ai/chat/history'),
+      loadCompilationsList(),
+    ]);
+    const histData = histRes.ok ? await histRes.json() : { history: [] };
+    renderAiChatMessages(histData.history || []);
+  } catch (e) {
+    showToast('Erro ao carregar Chat IA.', 'error');
+  }
+}
+
+function renderAiChatMessages(history) {
+  const box = document.getElementById('aiChatMessages');
+  if (!box) return;
+  _aiChatActionCache = [];
+  if (!history || !history.length) {
+    box.innerHTML = `<div style="color:var(--text-muted); font-size:13px;">Mande um tema ou pergunta para a IA propor Vídeos Longos (16:9), Shorts Compilados (9:16) e melhorias de SEO...</div>`;
+    return;
+  }
+  box.innerHTML = history.map((m) => {
+    const isUser = m.role === 'user';
+    const actions = Array.isArray(m.actions) ? m.actions : [];
+    const actionsHtml = actions.length
+      ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">` +
+        actions.map((act) => {
+          const idx = _aiChatActionCache.length;
+          _aiChatActionCache.push(act);
+          return `<button class="btn btn-primary btn-sm" onclick="runAiChatAction(${idx})">${esc(act.label || 'Executar')}</button>`;
+        }).join('') +
+        `</div>`
+      : '';
+    const provBadge = !isUser && m.provider
+      ? `<span class="badge badge-info" style="font-size:9.5px; margin-left:6px;">${esc(String(m.provider).toUpperCase())}</span>`
+      : '';
+    return `
+      <div style="align-self:${isUser ? 'flex-end' : 'flex-start'}; max-width:90%; padding:10px 12px; border-radius:10px; background:${isUser ? 'rgba(239,68,68,0.16)' : 'var(--bg-surface)'}; border:1px solid var(--border-subtle);">
+        <div style="font-size:11px; color:var(--text-muted); margin-bottom:4px;">
+          <strong>${isUser ? 'Você' : 'IA Diretor Criativo'}</strong>${provBadge}
+        </div>
+        <div style="font-size:13px; white-space:pre-wrap; line-height:1.45;">${esc(m.content || '')}</div>
+        ${actionsHtml}
+      </div>
+    `;
+  }).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+function useAiChatPrompt(text) {
+  const inp = document.getElementById('aiChatInput');
+  if (inp) {
+    inp.value = text;
+    inp.focus();
+  }
+}
+
+async function sendAiChatMessage(ev) {
+  if (ev) ev.preventDefault();
+  const inp = document.getElementById('aiChatInput');
+  const btn = document.getElementById('btnSendAiChat');
+  const provider = document.getElementById('aiChatProvider')?.value || 'auto';
+  const msg = (inp?.value || '').trim();
+  if (!msg) return;
+  if (inp) inp.value = '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Pensando...'; }
+  try {
+    const res = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: msg, provider }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.detail || 'Erro ao conversar com a IA.', 'error');
+      return;
+    }
+    renderAiChatMessages(data.history || []);
+  } catch (e) {
+    showToast('Erro de rede ao enviar mensagem para a IA.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Enviar'; }
+  }
+}
+
+async function clearAiChatHistory() {
+  try {
+    await fetch('/api/ai/chat/history', { method: 'DELETE' });
+    renderAiChatMessages([]);
+    showToast('Histórico do chat limpo.', 'success');
+  } catch (e) {
+    showToast('Erro ao limpar chat.', 'error');
+  }
+}
+
+async function runAiChatAction(actionIdx) {
+  const act = _aiChatActionCache[actionIdx];
+  if (!act) return;
+  if (act.type === 'cancel_scheduled') {
+    await cancelAllScheduledPosts(act.payload?.only_below_score ?? null);
+    return;
+  }
+  if (act.type === 'build_compilation') {
+    showToast(`Renderizando compilado "${act.payload?.theme || ''}"... aguarde alguns segundos.`, 'info');
+    try {
+      const res = await fetch('/api/compilations/build', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(act.payload || {}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.detail || 'Erro ao compilar vídeo.', 'error');
+        return;
+      }
+      showToast(`Compilado pronto: ${data.title} (${data.duration}s · ${data.resolution})!`, 'success');
+      await loadCompilationsList();
+    } catch (e) {
+      showToast('Erro de rede ao compilar vídeo.', 'error');
+    }
+  }
+}
+
+async function buildCompilationFromForm() {
+  const theme = (document.getElementById('compThemeInput')?.value || '').trim();
+  const title = (document.getElementById('compTitleInput')?.value || '').trim();
+  const mode = document.getElementById('compModeSelect')?.value || 'long_16_9';
+  const minScore = Number(document.getElementById('compMinScore')?.value || 88);
+  if (!theme) {
+    showToast('Digite um tema para o compilado.', 'error');
+    return;
+  }
+  const btn = document.getElementById('btnBuildCompilation');
+  if (btn) { btn.disabled = true; btn.textContent = 'Renderizando...'; }
+  try {
+    const res = await fetch('/api/compilations/build', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ theme, title: title || null, mode, min_score: minScore }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.detail || 'Erro ao gerar compilado.', 'error');
+      return;
+    }
+    showToast(`Compilado renderizado: ${data.title} (${data.duration}s · ${data.clip_count} clipes)!`, 'success');
+    await loadCompilationsList();
+  } catch (e) {
+    showToast('Erro de rede ao renderizar compilado.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Renderizar Compilado'; }
+  }
+}
+
+async function loadCompilationsList() {
+  const el = document.getElementById('compilationsList');
+  if (!el) return;
+  try {
+    const res = await fetch('/api/compilations');
+    const items = res.ok ? await res.json() : [];
+    if (!items.length) {
+      el.innerHTML = `<div style="color:var(--text-muted); font-size:12.5px;">Nenhum compilado renderizado ainda.</div>`;
+      return;
+    }
+    el.innerHTML = items.map((it) => `
+      <div style="padding:10px; border:1px solid var(--border-subtle); border-radius:8px; background:var(--bg-input); display:flex; flex-direction:column; gap:6px;">
+        <div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
+          <strong style="font-size:12.5px;">${esc(it.title)}</strong>
+          <span class="badge ${it.mode === 'long_16_9' ? 'badge-info' : 'badge-ok'}" style="font-size:10px;">${it.mode === 'long_16_9' ? 'LONGO 16:9' : 'SHORT 9:16'}</span>
+        </div>
+        <div style="font-size:11.5px; color:var(--text-muted);">${esc(it.clip_count)} clipes · ${esc(it.duration)}s · ${esc(it.resolution)} · ${esc(it.file_size_mb)} MB</div>
+        <video src="${esc(it.media_url)}" controls preload="metadata" style="width:100%; max-height:180px; border-radius:6px; background:#000;"></video>
+        <div style="display:flex; gap:6px;">
+          <a class="btn btn-sm" href="${esc(it.media_url)}" download style="text-decoration:none;">⬇ Baixar MP4</a>
+        </div>
+      </div>
+    `).join('');
+  } catch (e) {
+    el.innerHTML = `<div style="color:var(--text-muted); font-size:12.5px;">Erro ao carregar compilados.</div>`;
+  }
+}
+
