@@ -51,7 +51,7 @@
 .mx-switch-block .mx-switch-track { margin-top: 2px; }
 
 /* KPIs */
-.mx-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.mx-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .mx-kpi {
   background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg);
   padding: 12px 14px; min-width: 0;
@@ -166,6 +166,7 @@
 .mx-top-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .mx-top-title a:hover { text-decoration: underline; }
 .mx-chips { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--text-muted); }
+.mx-more { margin-top: 10px; width: 100%; }
 .mx-chips b { color: var(--text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* ---------- Responsivo ---------- */
@@ -192,6 +193,11 @@
   .mx-kpi { padding: 10px 12px; }
   .mx-delta-sub { display: none; }
   .mx-thumb { width: 36px; height: 64px; }
+  .mx-top-item { align-items: flex-start; position: relative; }
+  .mx-top-item > .mx-rank { display: none; }
+  .mx-top-item > .mx-score { position: absolute; top: 8px; right: 8px; }
+  .mx-top-title { padding-right: 44px; }
+  .mx-chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 8px; }
 }
 /* TV / telas grandes: mais respiro e fonte maior */
 @media (min-width: 1800px) {

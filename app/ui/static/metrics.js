@@ -12,7 +12,7 @@
     ctr: { label: 'CTR', kind: 'pct' },
   };
 
-  const state = { period: 'day', data: null, loading: false, resizeObs: null, channelsLoaded: false };
+  const state = { topLimit: 10, period: 'day', data: null, loading: false, resizeObs: null, channelsLoaded: false };
 
   const escape = (v) => (typeof esc === 'function' ? esc(v) : String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const toast = (msg, type) => (typeof showToast === 'function' ? showToast(msg, type) : console.log(msg));
@@ -460,7 +460,8 @@
     if (!el || !d) return;
     const key = document.getElementById('mxTopSort')?.value || 'score';
     const val = (c) => (key === 'engagement' ? (c.likes + c.comments) / Math.max(1, c.views) : c[key] ?? -1);
-    const list = d.top_clips.slice().sort((a, b) => val(b) - val(a)).slice(0, 20);
+    const sorted = d.top_clips.slice().sort((a, b) => val(b) - val(a));
+    const list = sorted.slice(0, state.topLimit);
     if (!list.length) {
       el.innerHTML = '<div class="mx-empty">Nenhum Short com métricas ainda.</div>';
       return;
@@ -486,7 +487,12 @@
           </div>
           ${scoreBadge(c.score)}
         </li>`;
-    }).join('')}</ol>`;
+    }).join('')}</ol>${sorted.length > list.length ? `<button class="btn btn-ghost btn-sm mx-more" onclick="metricsMoreTop()">Mostrar mais (${sorted.length - list.length} restantes)</button>` : ''}`;
+  }
+
+  function metricsMoreTop() {
+    state.topLimit += 10;
+    renderMetricsTop();
   }
 
   window.loadMetricsView = loadMetricsView;
@@ -498,4 +504,5 @@
   window.metricsApplyWeights = metricsApplyWeights;
   window.renderMetricsChart = renderMetricsChart;
   window.renderMetricsTop = renderMetricsTop;
+  window.metricsMoreTop = metricsMoreTop;
 })();

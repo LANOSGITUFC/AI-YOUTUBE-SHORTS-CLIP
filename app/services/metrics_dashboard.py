@@ -495,8 +495,11 @@ class MetricsDashboardService:
             "real": real,
             "simulated_posts": simulated,
             "weights": weights,
-            "message": ("Métricas atualizadas: " + "; ".join(parts) + ".") if parts else
-                       "Nenhum Short publicado com métricas para atualizar ainda.",
+            "message": ("Métricas atualizadas: " + "; ".join(parts) + ".") if parts else (
+                "As métricas já estão em dia (dados simulados avançam a cada 3h)."
+                if self.measurable_posts(include_unconfirmed=self._get_bool(SETTING_DEMO_MODE))
+                else "Nenhum Short publicado com métricas para atualizar ainda."
+            ),
         }
 
     def maybe_periodic_sync(self) -> Optional[Dict[str, Any]]:
@@ -771,8 +774,10 @@ class MetricsDashboardService:
             }
 
         pool = sum(current[cid] for cid in scored) or float(len(scored))
-        total_score = sum(scores[cid]["score"] for cid in scored)
-        target = {cid: pool * scores[cid]["score"] / total_score for cid in scored}
+        # Nota ao quadrado: notas próximas (ex.: 73 vs 60) ainda geram diferença perceptível de peso
+        strength_of = {cid: scores[cid]["score"] ** 2 for cid in scored}
+        total_score = sum(strength_of.values())
+        target = {cid: pool * strength_of[cid] / total_score for cid in scored}
         new = dict(current)
         for cid in scored:
             new[cid] = (1 - strength) * current[cid] + strength * target[cid]
