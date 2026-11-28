@@ -64,6 +64,10 @@ app.mount("/media/clips", StaticFiles(directory="./data/clips"), name="clips_med
 app.mount("/media/thumbnails", StaticFiles(directory="./data/thumbnails"), name="thumbnails_media")
 app.mount("/static", StaticFiles(directory="./app/ui/static"), name="ui_static")
 
+# Biblioteca de templates reutilizáveis + trilhas livres (app/api_templates.py)
+from app.api_templates import router as templates_router  # noqa: E402
+app.include_router(templates_router)
+
 worker = PipelineWorker()
 _worker_thread: Optional[threading.Thread] = None
 

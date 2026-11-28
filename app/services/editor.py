@@ -298,10 +298,40 @@ class VideoEditor:
         if bgm_file:
             safe_bgm = os.path.basename(bgm_file)
             candidate_bgm = os.path.abspath(os.path.join("./data/bgm", safe_bgm))
+            if not os.path.isfile(candidate_bgm):
+                try:
+                    from app.services.audio_library import ensure_file
+                    ensure_file(safe_bgm, "bgm")
+                except Exception:
+                    pass
             if os.path.isfile(candidate_bgm):
                 bgm_path = candidate_bgm
         bgm_volume = max(0.02, min(0.85, float(ed_cfg.get("bgm_volume", 0.18) or 0.18)))
         bgm_ducking = bool(ed_cfg.get("bgm_ducking", True))
+
+        # Biblioteca de templates: transição de saída, tremida configurável e efeito sonoro de entrada
+        transition_out = str(ed_cfg.get("transition_out") or "none")
+        shake_mode = str(ed_cfg.get("shake_mode") or "none")
+        try:
+            shake_intensity = max(2.0, min(14.0, float(ed_cfg.get("shake_intensity", 6) or 6)))
+        except (TypeError, ValueError):
+            shake_intensity = 6.0
+        sfx_file = str(ed_cfg.get("sfx_intro") or "").strip()
+        sfx_path: Optional[str] = None
+        if sfx_file:
+            candidate_sfx = os.path.abspath(os.path.join("./data/sfx", os.path.basename(sfx_file)))
+            if not os.path.isfile(candidate_sfx):
+                try:
+                    from app.services.audio_library import ensure_file
+                    ensure_file(sfx_file, "sfx")
+                except Exception:
+                    pass
+            if os.path.isfile(candidate_sfx):
+                sfx_path = candidate_sfx
+        try:
+            sfx_volume = max(0.05, min(1.5, float(ed_cfg.get("sfx_volume", 0.8) or 0.8)))
+        except (TypeError, ValueError):
+            sfx_volume = 0.8
 
         clip_output_path = os.path.abspath(os.path.join(CLIPS_DIR, f"clip_{clip_id}.mp4"))
         thumbnail_output_path = os.path.abspath(os.path.join(THUMBNAILS_DIR, f"thumb_{clip_id}.jpg"))
@@ -464,6 +494,11 @@ class VideoEditor:
             bgm_path=bgm_path,
             bgm_volume=bgm_volume,
             bgm_ducking=bgm_ducking,
+            transition_out=transition_out,
+            shake_mode=shake_mode,
+            shake_intensity=shake_intensity,
+            sfx_path=sfx_path,
+            sfx_volume=sfx_volume,
         )
 
         try:
@@ -476,9 +511,10 @@ class VideoEditor:
                 v_map=v_out,
                 a_map=a_out,
                 output_path=tmp_clip_path,
-                has_audio=has_audio or bool(bgm_path),
+                has_audio=has_audio or bool(bgm_path) or bool(sfx_path),
                 normalize_audio=(a_out == "0:a:0?"),
                 bgm_path=bgm_path,
+                sfx_path=sfx_path,
             )
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
 
@@ -650,6 +686,11 @@ class VideoEditor:
         bgm_path: Optional[str] = None,
         bgm_volume: float = 0.18,
         bgm_ducking: bool = True,
+        transition_out: str = "none",
+        shake_mode: str = "none",
+        shake_intensity: float = 6.0,
+        sfx_path: Optional[str] = None,
+        sfx_volume: float = 0.8,
     ) -> Tuple[str, str, str]:
         parts: List[str] = []
         v_src = "[0:v]"
@@ -728,6 +769,25 @@ class VideoEditor:
             post.append("boxblur=luma_radius=12:luma_power=2:enable='lt(t,0.45)'")
         elif transition_type == "signal-glitch":
             post.append("rgbashift=rh=10:bh=-10:enable='lt(t,0.4)'")
+
+        # Transição de saída (templates de efeitos); dip-to-black já tem fade de saída próprio
+        if transition_out in ("dip-to-black", "white-flash") and transition_type != "dip-to-black" and eff_duration > 1.0:
+            out_st = max(0.0, eff_duration - 0.45)
+            color = ":color=white" if transition_out == "white-flash" else ""
+            post.append(f"fade=t=out:st={out_st:.2f}:d=0.45{color}")
+
+        # Tremida de câmera configurável (hook = 3s iniciais, full = clipe todo, category = rage/scare)
+        if shake_mode in ("hook", "full", "category") and not enable_legacy_vfx:
+            if shake_mode == "hook":
+                windows = [(0.0, min(eff_duration, 3.0))]
+            elif shake_mode == "full":
+                windows = [(0.0, eff_duration + 1.0)]
+            else:
+                category = (getattr(clip, "category", "") or "").lower()
+                windows = [(0.0, min(eff_duration, 4.0))] if category in ("rage", "scare") else []
+            shake = self.effects_engine.build_shake_filter(intensity=int(round(shake_intensity)), windows=windows)
+            if shake:
+                post.append(shake)
 
         glow_enabled = False
         if auto_color.get("enabled"):
@@ -852,6 +912,23 @@ class VideoEditor:
                 )
                 a_out = "[amix_out]"
 
+        # Efeito sonoro de entrada (t=0) da biblioteca de templates
+        if sfx_path and os.path.isfile(sfx_path):
+            sfx_idx = 2 if (bgm_path and os.path.isfile(bgm_path)) else 1
+            sfx_chain = f"[{sfx_idx}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume={sfx_volume:.3f}"
+            if has_audio or (bgm_path and os.path.isfile(bgm_path)):
+                base_raw = not a_out.startswith("[")
+                base_ref = "[0:a:0]" if base_raw else a_out
+                base_norm = "loudnorm=I=-14:LRA=7:tp=-1.5," if base_raw else ""
+                parts.append(
+                    f"{base_ref}{base_norm}aresample=48000,aformat=channel_layouts=stereo[sfx_base];"
+                    f"{sfx_chain},apad[sfx_pad];"
+                    f"[sfx_base][sfx_pad]amix=inputs=2:duration=first:dropout_transition=0,volume=2[asfx_out]"
+                )
+            else:
+                parts.append(f"{sfx_chain},apad,atrim=0:{eff_duration:.3f}[asfx_out]")
+            a_out = "[asfx_out]"
+
         return ";".join(parts), cur_v, a_out
 
     def _build_ffmpeg_command(
@@ -866,6 +943,7 @@ class VideoEditor:
         has_audio: bool,
         normalize_audio: bool = True,
         bgm_path: Optional[str] = None,
+        sfx_path: Optional[str] = None,
     ) -> list:
         cmd = [
             "ffmpeg", "-y",
@@ -875,6 +953,8 @@ class VideoEditor:
         ]
         if bgm_path and os.path.isfile(bgm_path):
             cmd.extend(["-stream_loop", "-1", "-i", bgm_path])
+        if sfx_path and os.path.isfile(sfx_path):
+            cmd.extend(["-i", sfx_path])
         cmd.extend([
             "-filter_complex", vf_filter,
             "-map", v_map,

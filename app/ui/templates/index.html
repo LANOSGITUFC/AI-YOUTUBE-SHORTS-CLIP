@@ -10,6 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/layout_editor.css">
+  <link rel="stylesheet" href="/static/templates_library.css">
 </head>
 <body>
   <div class="app-shell">
@@ -77,6 +78,14 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>
             Estilo & Legendas
           </span>
+        </button>
+
+        <button class="nav-item" data-view="templates" onclick="switchView('templates')">
+          <span class="nav-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+            Templates
+          </span>
+          <span class="nav-count" id="navCountTemplates">0</span>
         </button>
 
         <button class="nav-item" data-view="channels" onclick="switchView('channels')">
@@ -230,6 +239,9 @@
               </button>
               <button class="btn btn-secondary btn-sm" onclick="exportSelectedClipsZip()">
                 Exportar selecionados (.zip)
+              </button>
+              <button class="btn btn-secondary btn-sm" onclick="tplOpenApply(null)" title="Aplicar layout, legenda, efeitos ou trilha em todos os selecionados">
+                Aplicar template nos selecionados
               </button>
             </div>
           </div>
@@ -618,6 +630,58 @@
           </div>
         </section>
 
+        <!-- VIEW: BIBLIOTECA DE TEMPLATES -->
+        <section id="view-templates" class="view-panel">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Biblioteca de Templates</h2>
+              <p class="section-desc">Layouts, legendas, efeitos e trilhas prontos para reaplicar. Salve suas combinações e aplique em vários clipes de uma vez.</p>
+            </div>
+            <div class="tpl-head-actions">
+              <button class="btn btn-secondary btn-sm" onclick="tplOpenApply(null)">Aplicar em lote</button>
+              <button class="btn btn-primary btn-sm" onclick="tplOpenBuilder()">+ Criar template</button>
+            </div>
+          </div>
+
+          <div class="tpl-toolbar">
+            <div class="filter-pills tpl-filters" id="tplFilters" role="tablist" aria-label="Tipo de template">
+              <button class="pill-btn active" data-tpl-filter="all" onclick="tplSetFilter('all')">Todos <span class="tpl-count" data-count="all"></span></button>
+              <button class="pill-btn" data-tpl-filter="combo" onclick="tplSetFilter('combo')">Combos <span class="tpl-count" data-count="combo"></span></button>
+              <button class="pill-btn" data-tpl-filter="layout" onclick="tplSetFilter('layout')">Layout <span class="tpl-count" data-count="layout"></span></button>
+              <button class="pill-btn" data-tpl-filter="caption" onclick="tplSetFilter('caption')">Legenda <span class="tpl-count" data-count="caption"></span></button>
+              <button class="pill-btn" data-tpl-filter="effects" onclick="tplSetFilter('effects')">Efeitos <span class="tpl-count" data-count="effects"></span></button>
+              <button class="pill-btn" data-tpl-filter="audio" onclick="tplSetFilter('audio')">Trilhas <span class="tpl-count" data-count="audio"></span></button>
+              <button class="pill-btn" data-tpl-filter="favorites" onclick="tplSetFilter('favorites')">★ Favoritos</button>
+              <button class="pill-btn" data-tpl-filter="mine" onclick="tplSetFilter('mine')">Meus</button>
+            </div>
+            <input id="tplSearch" type="search" class="input tpl-search" placeholder="Buscar template..." oninput="tplRender()" aria-label="Buscar template">
+          </div>
+
+          <div id="tplGrid" class="tpl-grid" aria-live="polite"></div>
+
+          <div class="panel tpl-audio-panel">
+            <div class="tpl-audio-head">
+              <div>
+                <strong style="font-size:13.5px;">Trilhas e efeitos sonoros livres</strong>
+                <div class="tpl-muted">Geradas no seu computador pelo FFmpeg: não têm dono, então não dão claim de direitos autorais no YouTube, TikTok ou Reels.</div>
+              </div>
+              <div class="tpl-audio-actions">
+                <button class="btn btn-primary btn-sm" id="tplGenAudioBtn" onclick="tplGenerateAudio()">Gerar todas as trilhas livres</button>
+                <label class="btn btn-secondary btn-sm tpl-upload">
+                  Enviar música
+                  <input type="file" accept=".mp3,.wav,.m4a,.ogg,.aac" onchange="tplUploadAudio(this, 'bgm')" hidden>
+                </label>
+                <label class="btn btn-secondary btn-sm tpl-upload">
+                  Enviar efeito
+                  <input type="file" accept=".mp3,.wav,.m4a,.ogg,.aac" onchange="tplUploadAudio(this, 'sfx')" hidden>
+                </label>
+              </div>
+            </div>
+            <div id="tplAudioList" class="tpl-audio-list"></div>
+            <div id="tplAudioSources" class="tpl-muted tpl-audio-sources"></div>
+          </div>
+        </section>
+
         <!-- VIEW 6: CANAIS MONITORADOS -->
         <section id="view-channels" class="view-panel">
           <div class="section-header">
@@ -811,6 +875,13 @@
       </div>
       <div class="modal-body" style="max-height:76vh; overflow-y:auto;">
         <input type="hidden" id="editClipId">
+        <div class="tpl-modal-row">
+          <select id="editClipTemplate" class="select" aria-label="Aplicar template neste clipe">
+            <option value="">Aplicar um template...</option>
+          </select>
+          <button type="button" class="btn btn-sm" onclick="tplApplyToEditClip()">Aplicar</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="tplSaveEditClipAsTemplate()">Salvar como template</button>
+        </div>
         <div class="field">
           <label for="editClipTitle">Título do Short</label>
           <input id="editClipTitle" type="text" class="input">
@@ -868,7 +939,7 @@
             </select>
           </div>
           <div class="field">
-            <label for="editClipTransition">Transição de Entrada/Saída</label>
+            <label for="editClipTransition">Transição de entrada</label>
             <select id="editClipTransition" class="select">
               <option value="hard-cut">Corte seco (Hard cut)</option>
               <option value="dip-to-black">Fade preto (Dip to black)</option>
@@ -876,6 +947,41 @@
               <option value="defocus">Desfoque rápido (Defocus)</option>
               <option value="signal-glitch">Glitch RGB</option>
             </select>
+          </div>
+        </div>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="editClipTransitionOut">Transição de saída</label>
+            <select id="editClipTransitionOut" class="select">
+              <option value="none">Nenhuma</option>
+              <option value="dip-to-black">Fade preto</option>
+              <option value="white-flash">Fade branco</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="editClipShake">Tremida de câmera</label>
+            <select id="editClipShake" class="select">
+              <option value="none">Sem tremida</option>
+              <option value="hook">Só no gancho (3s)</option>
+              <option value="category">Automática (susto/raiva)</option>
+              <option value="full">O clipe todo</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="editClipShakeIntensity">Força da tremida (2 a 14)</label>
+            <input id="editClipShakeIntensity" type="number" min="2" max="14" step="1" value="6" class="input input-mono">
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="editClipSfxIntro">Efeito sonoro de entrada</label>
+            <select id="editClipSfxIntro" class="select">
+              <option value="">Nenhum</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="editClipSfxVolume">Volume do efeito (0.1 a 1.5)</label>
+            <input id="editClipSfxVolume" type="number" step="0.05" min="0.1" max="1.5" value="0.8" class="input input-mono">
           </div>
         </div>
         <div class="form-grid-3">
@@ -1111,7 +1217,212 @@
 
   <div id="globalToast" class="toast" role="status" aria-live="polite"></div>
 
+  <!-- MODAL: APLICAR TEMPLATE EM LOTE -->
+  <div class="modal-backdrop" id="tplApplyModal">
+    <div class="modal-card tpl-modal-card">
+      <div class="modal-head">
+        <h3 id="tplApplyTitle">Aplicar template</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('tplApplyModal')">Fechar</button>
+      </div>
+      <div class="modal-body tpl-modal-body">
+        <div class="field">
+          <label for="tplApplySelect">Template</label>
+          <select id="tplApplySelect" class="select" onchange="tplApplyRefreshSections()"></select>
+        </div>
+        <div class="tpl-sections" id="tplApplySections"></div>
+        <div class="tpl-apply-clips-head">
+          <strong style="font-size:12.5px;">Clipes <span id="tplApplyCount" class="tpl-muted"></span></strong>
+          <div class="tpl-apply-clip-actions">
+            <input id="tplApplySearch" type="search" class="input" placeholder="Filtrar clipes..." oninput="tplRenderApplyClips()" aria-label="Filtrar clipes">
+            <button class="btn btn-sm" onclick="tplApplySelectAll(true)">Todos</button>
+            <button class="btn btn-ghost btn-sm" onclick="tplApplySelectAll(false)">Nenhum</button>
+          </div>
+        </div>
+        <div id="tplApplyClips" class="tpl-apply-clips"></div>
+        <label class="switch-row">
+          <span>Renderizar os clipes de novo depois de aplicar</span>
+          <input id="tplApplyRender" type="checkbox">
+        </label>
+        <div id="tplApplyMsg" class="tpl-muted" role="status"></div>
+      </div>
+      <div class="modal-foot tpl-modal-foot">
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('tplApplyModal')">Cancelar</button>
+        <button class="btn btn-primary btn-sm" id="tplApplyBtn" onclick="tplSubmitApply()">Aplicar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CRIAR / EDITAR TEMPLATE -->
+  <div class="modal-backdrop" id="tplBuilderModal">
+    <div class="modal-card tpl-modal-card">
+      <div class="modal-head">
+        <h3 id="tplBuilderTitle">Criar template</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('tplBuilderModal')">Fechar</button>
+      </div>
+      <div class="modal-body tpl-modal-body">
+        <input type="hidden" id="tplBuilderEditId">
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="tplBuilderName">Nome</label>
+            <input id="tplBuilderName" type="text" class="input" maxlength="120" placeholder="Ex: Meu react padrão">
+          </div>
+          <div class="field">
+            <label for="tplBuilderDesc">Descrição (opcional)</label>
+            <input id="tplBuilderDesc" type="text" class="input" maxlength="300" placeholder="Quando usar este template">
+          </div>
+        </div>
+
+        <fieldset class="tpl-fieldset">
+          <legend><label><input type="checkbox" id="tplBIncLayout" checked> Layout</label></legend>
+          <select id="tplBLayout" class="select" aria-label="Layout"></select>
+        </fieldset>
+
+        <fieldset class="tpl-fieldset">
+          <legend><label><input type="checkbox" id="tplBIncCaption" checked> Legenda</label></legend>
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="tplBCaption">Estilo base</label>
+              <select id="tplBCaption" class="select" onchange="tplBuilderCaptionPreview()"></select>
+            </div>
+            <label class="switch-row">
+              <span>Legendas ligadas</span>
+              <input id="tplBCaptionOn" type="checkbox" checked>
+            </label>
+          </div>
+          <details class="tpl-details">
+            <summary>Personalizar cores, fonte e animação</summary>
+            <div class="form-grid-3">
+              <div class="field"><label for="tplBStyleMode">Animação</label>
+                <select id="tplBStyleMode" class="select" onchange="tplBuilderCaptionPreview()">
+                  <option value="">Do estilo base</option>
+                  <option value="word_reveal">Palavra por palavra</option>
+                  <option value="single_word">Uma palavra por vez</option>
+                  <option value="word_highlight">Destaque palavra ativa</option>
+                  <option value="karaoke_pop">Destaque + pop</option>
+                  <option value="box_caption">Caixa escura</option>
+                  <option value="clean_minimal">Minimalista</option>
+                </select>
+              </div>
+              <div class="field"><label for="tplBFont">Fonte</label>
+                <select id="tplBFont" class="select">
+                  <option value="">Do estilo base</option>
+                  <option value="Montserrat">Montserrat</option>
+                  <option value="Inter">Inter</option>
+                  <option value="Roboto">Roboto</option>
+                  <option value="Noto Sans">Noto Sans</option>
+                  <option value="DejaVu Sans">DejaVu Sans</option>
+                  <option value="Impact">Impact</option>
+                  <option value="Arial">Arial</option>
+                </select>
+              </div>
+              <div class="field"><label for="tplBFontSize">Tamanho (px)</label>
+                <input id="tplBFontSize" type="number" min="30" max="140" class="input input-mono" placeholder="base" oninput="tplBuilderCaptionPreview()">
+              </div>
+              <div class="field"><label for="tplBPrimary">Cor do texto</label>
+                <input id="tplBPrimary" type="color" class="input tpl-color" value="#FFFFFF" oninput="tplBuilderMarkCustom(this)">
+              </div>
+              <div class="field"><label for="tplBHighlight">Cor de destaque</label>
+                <input id="tplBHighlight" type="color" class="input tpl-color" value="#FACC15" oninput="tplBuilderMarkCustom(this)">
+              </div>
+              <div class="field"><label for="tplBOutline">Cor do contorno</label>
+                <input id="tplBOutline" type="color" class="input tpl-color" value="#000000" oninput="tplBuilderMarkCustom(this)">
+              </div>
+              <div class="field"><label for="tplBOutlineW">Contorno (px)</label>
+                <input id="tplBOutlineW" type="number" min="0" max="16" class="input input-mono" placeholder="base">
+              </div>
+              <div class="field"><label for="tplBWords">Palavras por vez</label>
+                <select id="tplBWords" class="select">
+                  <option value="">Do estilo base</option>
+                  <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+                  <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+                </select>
+              </div>
+              <div class="field"><label for="tplBUpper">Caixa alta</label>
+                <select id="tplBUpper" class="select">
+                  <option value="">Do estilo base</option>
+                  <option value="1">Sim</option>
+                  <option value="0">Não</option>
+                </select>
+              </div>
+            </div>
+          </details>
+          <div class="tpl-caption-preview" id="tplBCaptionPreview" aria-hidden="true"></div>
+        </fieldset>
+
+        <fieldset class="tpl-fieldset">
+          <legend><label><input type="checkbox" id="tplBIncEffects" checked> Efeitos</label></legend>
+          <div class="form-grid-3">
+            <div class="field"><label for="tplBMotion">Zoom</label>
+              <select id="tplBMotion" class="select">
+                <option value="none">Sem movimento</option>
+                <option value="punch-in">Punch-in</option>
+                <option value="slow-push">Slow-push</option>
+                <option value="auto-zoom">Auto-zoom</option>
+              </select>
+            </div>
+            <div class="field"><label for="tplBTransIn">Entrada</label>
+              <select id="tplBTransIn" class="select">
+                <option value="hard-cut">Corte seco</option>
+                <option value="dip-to-black">Fade preto</option>
+                <option value="white-flash">Flash branco</option>
+                <option value="defocus">Desfoque</option>
+                <option value="signal-glitch">Glitch RGB</option>
+              </select>
+            </div>
+            <div class="field"><label for="tplBTransOut">Saída</label>
+              <select id="tplBTransOut" class="select">
+                <option value="none">Nenhuma</option>
+                <option value="dip-to-black">Fade preto</option>
+                <option value="white-flash">Fade branco</option>
+              </select>
+            </div>
+            <div class="field"><label for="tplBShake">Tremida</label>
+              <select id="tplBShake" class="select">
+                <option value="none">Sem tremida</option>
+                <option value="hook">Só no gancho (3s)</option>
+                <option value="category">Automática (susto/raiva)</option>
+                <option value="full">O clipe todo</option>
+              </select>
+            </div>
+            <div class="field"><label for="tplBShakeI">Força da tremida</label>
+              <input id="tplBShakeI" type="number" min="2" max="14" value="6" class="input input-mono">
+            </div>
+            <div class="tpl-switches">
+              <label class="switch-row"><span>Barra de progresso</span><input id="tplBProgress" type="checkbox"></label>
+              <label class="switch-row"><span>AutoColor HD</span><input id="tplBAutoColor" type="checkbox"></label>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="tpl-fieldset">
+          <legend><label><input type="checkbox" id="tplBIncAudio"> Trilha sonora</label></legend>
+          <div class="form-grid-2">
+            <div class="field"><label for="tplBBgm">Música de fundo</label>
+              <select id="tplBBgm" class="select"></select>
+            </div>
+            <div class="field"><label for="tplBBgmVol">Volume da música (0.02 a 0.85)</label>
+              <input id="tplBBgmVol" type="number" step="0.01" min="0.02" max="0.85" value="0.15" class="input input-mono">
+            </div>
+            <div class="field"><label for="tplBSfx">Efeito de entrada</label>
+              <select id="tplBSfx" class="select"></select>
+            </div>
+            <div class="field"><label for="tplBSfxVol">Volume do efeito (0.05 a 1.5)</label>
+              <input id="tplBSfxVol" type="number" step="0.05" min="0.05" max="1.5" value="0.8" class="input input-mono">
+            </div>
+          </div>
+          <label class="switch-row"><span>Abaixar a música quando alguém fala (ducking)</span><input id="tplBDucking" type="checkbox" checked></label>
+        </fieldset>
+        <div id="tplBuilderMsg" class="tpl-muted" role="status"></div>
+      </div>
+      <div class="modal-foot tpl-modal-foot">
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('tplBuilderModal')">Cancelar</button>
+        <button class="btn btn-primary btn-sm" onclick="tplSubmitBuilder()">Salvar template</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/app.js"></script>
   <script src="/static/layout_editor.js"></script>
+  <script src="/static/templates_library.js"></script>
 </body>
 </html>

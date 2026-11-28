@@ -8,6 +8,7 @@ const VIEW_TITLES = {
   analytics: 'Analytics Real, BGM & Google Drive',
   timeline: 'Inspetor de Deduplicação & Linha do Tempo',
   presets: 'Estilo de Legendas & Presets',
+  templates: 'Biblioteca de Templates',
   channels: 'Canais Monitorados 24/7',
   destinations: 'Contas YouTube & Pesos',
   settings: 'IA (BYOK) & Configurações',
@@ -112,6 +113,8 @@ function refreshCurrentView() {
   else if (currentView === 'presets') {
     loadSettingsIntoUI();
     loadOpusPresetsAndBrandKits();
+  } else if (currentView === 'templates') {
+    if (typeof window.tplLoadView === 'function') window.tplLoadView();
   } else if (currentView === 'channels') loadChannels();
   else if (currentView === 'destinations') loadDestinations();
   else if (currentView === 'settings') {
@@ -504,6 +507,11 @@ async function openEditClipModal(clipId) {
 
   document.getElementById('editClipMotion').value = ed.motion_type || 'none';
   document.getElementById('editClipTransition').value = ed.transition_type || 'hard-cut';
+  if (document.getElementById('editClipTransitionOut')) document.getElementById('editClipTransitionOut').value = ed.transition_out || 'none';
+  if (document.getElementById('editClipShake')) document.getElementById('editClipShake').value = ed.shake_mode || 'none';
+  if (document.getElementById('editClipShakeIntensity')) document.getElementById('editClipShakeIntensity').value = ed.shake_intensity ?? 6;
+  if (document.getElementById('editClipSfxVolume')) document.getElementById('editClipSfxVolume').value = ed.sfx_volume ?? 0.8;
+  if (typeof window.tplFillEditClipModal === 'function') window.tplFillEditClipModal(ed);
   document.getElementById('editClipProgressBar').checked = Boolean(ed.progress_bar);
   document.getElementById('editClipRemoveSilences').checked = Boolean(ed.remove_silences);
   document.getElementById('editClipAutoColor').checked = Boolean(ed.auto_color && ed.auto_color.enabled);
@@ -589,6 +597,11 @@ async function saveClipEdits(renderAfter) {
       brand_kit_id: bkVal ? Number(bkVal) : null,
       motion_type: document.getElementById('editClipMotion')?.value || 'none',
       transition_type: document.getElementById('editClipTransition')?.value || 'hard-cut',
+      transition_out: document.getElementById('editClipTransitionOut')?.value || 'none',
+      shake_mode: document.getElementById('editClipShake')?.value || 'none',
+      shake_intensity: parseInt(document.getElementById('editClipShakeIntensity')?.value || '6', 10) || 6,
+      sfx_intro: document.getElementById('editClipSfxIntro')?.value || '',
+      sfx_volume: parseFloat(document.getElementById('editClipSfxVolume')?.value || '0.8') || 0.8,
       progress_bar: Boolean(document.getElementById('editClipProgressBar')?.checked),
       remove_silences: Boolean(document.getElementById('editClipRemoveSilences')?.checked),
       auto_color: autoColorOn ? { enabled: true, sharpen: 0.5, denoise: 0.3, deblock: true, glow: false } : { enabled: false },
