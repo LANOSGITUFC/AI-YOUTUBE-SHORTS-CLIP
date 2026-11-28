@@ -10,7 +10,8 @@ import datetime
 from collections import defaultdict, deque
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session, joinedload
-from app.database.models import DestinationChannel, ClipSegment, ScheduledPost, SystemSetting
+from app.database.models import DestinationChannel, ClipSegment, ScheduledPost, SystemSetting, PlatformPublication
+from app.services.social_publish import platform_summary, ensure_default_publications
 
 DEFAULT_SLOTS = ["07:30", "01:30", "19:30", "13:30"]
 DEFAULT_START_TIME = "07:30"
@@ -202,6 +203,10 @@ class PostScheduler:
         clip.queue_rank = None
         self.db.commit()
         self.db.refresh(post)
+        try:
+            ensure_default_publications(self.db, post)  # marca TikTok/Instagram das contas ligadas a este canal
+        except Exception:
+            self.db.rollback()
         return post
 
     def auto_schedule_all_rendered(self, force: bool = False) -> int:
@@ -309,6 +314,8 @@ class PostScheduler:
             .filter(ScheduledPost.scheduled_for < now)
             .filter(ScheduledPost.status.in_(["pending", "awaiting_oauth", "failed"]))
             .filter(ScheduledPost.youtube_video_id.is_(None))
+            # Já saiu para TikTok/Instagram: não muda mais de horário
+            .filter(~ScheduledPost.publications.any(PlatformPublication.status.in_(["processing", "published", "sent_to_inbox"])))
             .order_by(ScheduledPost.scheduled_for.asc())
             .all()
         )
@@ -416,6 +423,7 @@ class PostScheduler:
                         "is_simulated": bool(matched_post.youtube_video_id and matched_post.youtube_video_id.startswith("yt_sim_")),
                         "youtube_url": matched_post.youtube_url,
                         "error_log": matched_post.error_log,
+                        "platforms": platform_summary(matched_post),
                         "clip": {
                             "id": matched_post.clip.id,
                             "title": matched_post.clip.title,
@@ -457,6 +465,7 @@ class PostScheduler:
                     "is_simulated": bool(extra.youtube_video_id and extra.youtube_video_id.startswith("yt_sim_")),
                     "youtube_url": extra.youtube_url,
                     "error_log": extra.error_log,
+                    "platforms": platform_summary(extra),
                     "clip": {
                         "id": extra.clip.id,
                         "title": extra.clip.title,

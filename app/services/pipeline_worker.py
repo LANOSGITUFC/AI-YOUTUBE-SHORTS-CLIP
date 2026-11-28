@@ -344,6 +344,14 @@ class PipelineWorker:
                         logger.debug(traceback.format_exc())
                         break
 
+                # 4a. TikTok / Instagram: publica o que chegou na hora ANTES de realocar posts vencidos
+                try:
+                    from app.services.social_publish import run_due_publications
+                    soc = run_due_publications(db, log=lambda lvl, msg: self._log(lvl, msg, stage="scheduling"))
+                    results["social_published"] = soc.get("published", 0)
+                except Exception as e:
+                    self._log("error", f"Erro na publicação TikTok/Instagram: {e}")
+
                 # 4. Realocar posts vencidos e agendar clipes renderizados
                 try:
                     reallocated_count = scheduler.reallocate_overdue_posts()
@@ -360,6 +368,7 @@ class PipelineWorker:
                 pending_posts = (
                     db.query(ScheduledPost)
                     .filter(ScheduledPost.status == "pending")
+                    .filter((ScheduledPost.skip_youtube == False) | (ScheduledPost.skip_youtube.is_(None)))  # noqa: E712
                     .order_by(ScheduledPost.scheduled_for.asc())
                     .all()
                 )

@@ -150,11 +150,68 @@ class ScheduledPost(Base):
     comments_count = Column(Integer, default=0)
     avg_retention_pct = Column(Float, default=0.0)
     metrics_updated_at = Column(DateTime, nullable=True)
+    skip_youtube = Column(Boolean, default=False) # True = este post vai só para TikTok/Instagram (YouTube desmarcado)
+    platforms_initialized = Column(Boolean, default=False) # True depois de criar as publicações padrão (TikTok/Instagram)
     created_at = Column(DateTime, default=get_utc_now)
 
     clip = relationship("ClipSegment", back_populates="scheduled_posts")
     destination_channel = relationship("DestinationChannel", back_populates="scheduled_posts")
     experiment = relationship("ChannelExperiment", back_populates="posts")
+    publications = relationship("PlatformPublication", back_populates="post", cascade="all, delete-orphan")
+
+
+class PlatformAccount(Base):
+    """
+    Conta conectada em outra plataforma (TikTok ou Instagram) via OAuth.
+    linked_destination_id: canal do YouTube espelhado (nulo = recebe os posts de todos os canais).
+    """
+    __tablename__ = "platform_accounts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    platform = Column(String(20), nullable=False, index=True) # tiktok, instagram
+    external_user_id = Column(String(120), nullable=False, index=True) # open_id (TikTok) / user_id (Instagram)
+    username = Column(String(200), nullable=True)
+    display_name = Column(String(200), nullable=True)
+    avatar_url = Column(String(1000), nullable=True)
+    access_token = Column(Text, nullable=True)
+    refresh_token = Column(Text, nullable=True)
+    token_expires_at = Column(DateTime, nullable=True) # UTC (naive)
+    refresh_expires_at = Column(DateTime, nullable=True) # UTC (naive)
+    scopes = Column(String(500), nullable=True)
+    linked_destination_id = Column(Integer, ForeignKey("destination_channels.id"), nullable=True, index=True)
+    auto_publish = Column(Boolean, default=True) # Marca esta conta automaticamente em todo post novo do canal ligado
+    is_active = Column(Boolean, default=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=get_utc_now)
+
+    linked_destination = relationship("DestinationChannel")
+    publications = relationship("PlatformPublication", back_populates="account")
+
+
+class PlatformPublication(Base):
+    """
+    Status de um agendamento em cada plataforma extra.
+    status: pending (agendado), processing (enviado, plataforma processando), published,
+            sent_to_inbox (rascunho no app do TikTok), failed, cancelled
+    """
+    __tablename__ = "platform_publications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    scheduled_post_id = Column(Integer, ForeignKey("scheduled_posts.id"), nullable=False, index=True)
+    account_id = Column(Integer, ForeignKey("platform_accounts.id"), nullable=True, index=True)
+    platform = Column(String(20), nullable=False, index=True)
+    status = Column(String(30), default="pending", index=True)
+    external_id = Column(String(200), nullable=True) # publish_id (TikTok) / container ou media id (Instagram)
+    external_url = Column(String(1000), nullable=True)
+    error_log = Column(Text, nullable=True)
+    extra_json = Column(Text, nullable=True)
+    attempts = Column(Integer, default=0)
+    published_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=get_utc_now, onupdate=get_utc_now)
+    created_at = Column(DateTime, default=get_utc_now)
+
+    post = relationship("ScheduledPost", back_populates="publications")
+    account = relationship("PlatformAccount", back_populates="publications")
 
 
 class ChannelExperiment(Base):
