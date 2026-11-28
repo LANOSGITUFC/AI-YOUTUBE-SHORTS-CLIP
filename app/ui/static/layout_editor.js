@@ -6,6 +6,10 @@
  * Arrastar/redimensionar usa Pointer Events (mouse, caneta e toque com o mesmo código).
  * O layout é salvo em editor_config.layout e o render (app/services/layout_engine.py)
  * reproduz exatamente o que a pré-visualização desenha: cada recorte "cobre" sua caixa.
+ *
+ * Modo alternativo "Reframe automático": a janela 9:16 anda sozinha sobre o vídeo 16:9
+ * seguindo rosto e ação (app/services/reframe_engine.py). A prévia toca o trecho original
+ * com a janela andando e o Short recortado ao lado, usando a mesma interpolação do render.
  */
 (function () {
   'use strict';
@@ -38,6 +42,17 @@
     keepAspect: false,
     drag: null,
     root: null,
+    mode: 'manual',
+    rf: {
+      track: null,
+      smoothing: 'balanced',
+      zoom: 1,
+      ignoreOverlay: true,
+      busy: false,
+      raf: 0,
+      dirty: false,
+      reqId: 0,
+    },
   };
 
   /* ---------- utilidades ---------- */
@@ -191,7 +206,14 @@
           <h3 id="leTitle">Editor de layout</h3>
           <button class="btn btn-ghost btn-sm" data-act="close" aria-label="Fechar">✕</button>
         </div>
-        <div class="le-toolbar">
+        <div class="le-modebar">
+          <div class="le-mode" role="tablist" aria-label="Modo de enquadramento">
+            <button class="le-mode-btn" role="tab" data-mode="manual">Layout manual</button>
+            <button class="le-mode-btn" role="tab" data-mode="reframe">Reframe automático <span class="le-badge">IA</span></button>
+          </div>
+          <span class="le-mode-hint" id="leModeHint"></span>
+        </div>
+        <div class="le-toolbar le-manual-only">
           <div class="le-presets" role="group" aria-label="Modelos de layout">
             <button class="btn btn-sm" data-preset="cam_top">Câmera em cima</button>
             <button class="btn btn-sm" data-preset="cam_bottom">Câmera embaixo</button>
@@ -220,7 +242,7 @@
             </div>
           </div>
         </div>
-        <div class="le-body">
+        <div class="le-body le-manual-only">
           <section class="le-pane le-pane-src">
             <div class="le-pane-title"><span class="le-step">1</span> Vídeo original: marque a câmera e a gameplay</div>
             <div class="le-stage le-src" id="leSrcStage" data-space="src">
@@ -272,6 +294,57 @@
             <p class="le-hint">Dica: toque ou clique num elemento para selecionar; arraste para mover e use as alças dos cantos para redimensionar. Setas do teclado movem 1 px (Shift: 10 px).</p>
           </aside>
         </div>
+        <div class="rf-body le-reframe-only">
+          <section class="le-pane rf-pane-src">
+            <div class="le-pane-title"><span class="le-step">1</span> Vídeo original: a janela 9:16 segue rosto e ação</div>
+            <div class="le-stage rf-stage" id="rfStage">
+              <video id="rfVideo" muted playsinline preload="metadata" crossorigin="anonymous"></video>
+              <div class="rf-shade rf-shade-l" id="rfShadeL"></div>
+              <div class="rf-shade rf-shade-r" id="rfShadeR"></div>
+              <div class="rf-window" id="rfWindow"><span class="rf-window-tag" id="rfWindowTag">9:16</span></div>
+              <div class="le-src-empty" id="rfEmpty" hidden>Sem o vídeo original em disco: baixe ou restaure do Drive para ver a prévia do reframe.</div>
+              <div class="rf-busy" id="rfBusy" hidden><span class="rf-spinner"></span><span id="rfBusyText">Analisando rosto e movimento…</span></div>
+            </div>
+            <div class="rf-transport">
+              <button class="btn btn-sm rf-play" data-rf="play" id="rfPlayBtn" aria-label="Tocar prévia">▶</button>
+              <input type="range" id="rfSeek" min="0" max="1" step="0.01" value="0" aria-label="Posição na prévia">
+              <span class="rf-time" id="rfTime">0:00 / 0:00</span>
+            </div>
+            <div class="rf-chart-wrap">
+              <canvas id="rfChart" height="70" aria-label="Trajetória horizontal da janela 9:16 ao longo do clipe"></canvas>
+              <div class="rf-legend">
+                <span><i class="rf-dot rf-k-face"></i>Rosto</span>
+                <span><i class="rf-dot rf-k-motion"></i>Ação</span>
+                <span><i class="rf-dot rf-k-saliency"></i>Atividade visual</span>
+                <span><i class="rf-cut"></i>Corte de cena</span>
+              </div>
+            </div>
+          </section>
+          <section class="le-pane rf-pane-out">
+            <div class="le-pane-title"><span class="le-step">2</span> Prévia do Short 9:16</div>
+            <div class="le-stage le-dst rf-out"><canvas id="rfCanvas" width="540" height="960"></canvas></div>
+          </section>
+          <aside class="le-pane le-inspector rf-inspector">
+            <div class="le-pane-title">Ajustes do reframe</div>
+            <div class="rf-field">
+              <span class="rf-label">Movimento da câmera</span>
+              <div class="rf-seg" role="radiogroup" aria-label="Movimento da câmera">
+                <button class="le-tab" data-smooth="smooth" role="radio">Suave</button>
+                <button class="le-tab" data-smooth="balanced" role="radio">Equilibrado</button>
+                <button class="le-tab" data-smooth="fast" role="radio">Rápido</button>
+              </div>
+            </div>
+            <div class="le-size-row">
+              <label for="rfZoom">Zoom</label>
+              <input type="range" id="rfZoom" min="1" max="1.8" step="0.05" value="1">
+              <span id="rfZoomLabel">1.00×</span>
+            </div>
+            <label class="le-check"><input type="checkbox" id="rfIgnoreOverlay" checked> Ignorar a facecam fixa da live (seguir a gameplay)</label>
+            <button class="btn btn-sm" data-rf="analyze" id="rfAnalyzeBtn">Analisar de novo</button>
+            <dl class="rf-stats" id="rfStats"></dl>
+            <p class="le-hint">A janela segue o rosto principal (quem fala ou se mexe mais) e enquadra duas pessoas juntas quando cabem. Sem rosto, vai para onde está a ação; sem ação, para o ponto de maior atividade visual. Nos cortes de cena ela troca na hora; no resto, anda suave.</p>
+          </aside>
+        </div>
         <div class="le-foot">
           <button class="btn btn-ghost btn-sm" data-act="auto">Usar layout automático</button>
           <span class="le-spacer"></span>
@@ -318,6 +391,7 @@
     $('#leTime').addEventListener('change', () => loadFrame(+$('#leTime').value));
     ['leFx', 'leFy', 'leFw', 'leFh'].forEach((id) => $('#' + id).addEventListener('change', onFieldChange));
     $('#leSize').addEventListener('input', onSizeSlider);
+    bindReframe();
 
     const img = $('#leSrcImg');
     img.addEventListener('load', () => {
@@ -552,6 +626,10 @@
   function onKey(e) {
     if (e.key === 'Escape') { close(); return; }
     const t = e.target;
+    if (state.mode === 'reframe') {
+      if (e.key === ' ' && !/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(t.tagName || '')) { e.preventDefault(); togglePlay(); }
+      return;
+    }
     if (!t.classList || !t.classList.contains('le-box')) return;
     const steps = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     if (!steps[e.key]) return;
@@ -572,6 +650,10 @@
     if (e.target === state.root) { close(); return; }
     const btn = e.target.closest('button');
     if (!btn) return;
+    if (btn.dataset.mode) { setMode(btn.dataset.mode); return; }
+    if (btn.dataset.smooth) { setReframeParam('smoothing', btn.dataset.smooth); return; }
+    if (btn.dataset.rf === 'play') { togglePlay(); return; }
+    if (btn.dataset.rf === 'analyze') { analyzeReframe(true); return; }
     if (btn.dataset.preset) {
       PRESETS[btn.dataset.preset](state.layout);
       state.layout = normalize(state.layout);
@@ -716,16 +798,35 @@
   }
 
   async function save(renderAfter, enabled) {
-    const layout = enabled ? normalize(state.layout) : Object.assign(normalize(state.layout), { enabled: false });
+    const useReframe = enabled && state.mode === 'reframe';
+    const editorConfig = {
+      reframe: {
+        enabled: useReframe,
+        smoothing: state.rf.smoothing,
+        zoom: state.rf.zoom,
+        ignore_overlay_cam: state.rf.ignoreOverlay,
+      },
+    };
+    // no modo reframe o layout manual fica guardado como está (só volta a valer se você trocar de modo)
+    if (!useReframe) {
+      editorConfig.layout = enabled ? normalize(state.layout) : Object.assign(normalize(state.layout), { enabled: false });
+    }
+    const payload = { editor_config: editorConfig };
+    // "layout automático" num clipe marcado como reframe volta para o enquadramento padrão
+    if (!enabled && state.clip.crop_mode === 'reframe') payload.crop_mode = 'split_screen';
     try {
       const res = await fetch(`/api/clips/${state.clip.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ editor_config: { layout } }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { toast(data.detail || 'Erro ao salvar o layout.', 'error'); return; }
-      toast(enabled ? 'Layout salvo.' : 'Layout personalizado desligado: o clipe volta ao layout automático.', 'success');
+      toast(
+        useReframe ? 'Reframe automático salvo: o render segue rosto e ação.'
+          : enabled ? 'Layout salvo.' : 'Layout personalizado desligado: o clipe volta ao layout automático.',
+        'success'
+      );
       const id = state.clip.id;
       close();
       if (typeof window.loadClips === 'function') await window.loadClips();
@@ -848,6 +949,329 @@
     drawCanvas();
   }
 
+  /* ---------- reframe automático ---------- */
+
+  const KIND_COLORS = { face: '#22c55e', faces: '#22c55e', motion: '#f59e0b', saliency: '#60a5fa' };
+
+  function bindReframe() {
+    const v = $('#rfVideo');
+    $('#rfZoom').addEventListener('input', (e) => {
+      $('#rfZoomLabel').textContent = `${(+e.target.value).toFixed(2)}×`;
+    });
+    $('#rfZoom').addEventListener('change', (e) => setReframeParam('zoom', +e.target.value));
+    $('#rfIgnoreOverlay').addEventListener('change', (e) => setReframeParam('ignoreOverlay', e.target.checked));
+    $('#rfSeek').addEventListener('input', (e) => {
+      if (!state.clip) return;
+      try { v.currentTime = state.clip.start + (+e.target.value); } catch (_) { /* noop */ }
+      drawReframe();
+    });
+    v.addEventListener('timeupdate', () => {
+      if (!state.clip) return;
+      if (v.currentTime >= state.clip.end - 0.03 || v.currentTime < state.clip.start - 0.5) {
+        v.currentTime = state.clip.start;
+      }
+    });
+    v.addEventListener('play', () => { $('#rfPlayBtn').textContent = '❚❚'; startReframeLoop(); });
+    v.addEventListener('pause', () => { $('#rfPlayBtn').textContent = '▶'; drawReframe(); });
+    v.addEventListener('loadeddata', () => drawReframe());
+    v.addEventListener('seeked', () => drawReframe());
+    v.addEventListener('loadedmetadata', () => {
+      if (v.videoWidth && v.videoHeight) $('#rfStage').style.aspectRatio = `${v.videoWidth} / ${v.videoHeight}`;
+      if (state.clip) { try { v.currentTime = state.clip.start + 0.01; } catch (_) { /* noop */ } }
+    });
+    v.addEventListener('error', () => { $('#rfEmpty').hidden = false; });
+    if (window.ResizeObserver) new ResizeObserver(() => drawReframe()).observe($('#rfStage'));
+  }
+
+  function resetReframe(clip, cfg) {
+    const rf = state.rf;
+    rf.smoothing = ['smooth', 'balanced', 'fast'].includes(cfg.smoothing) ? cfg.smoothing : 'balanced';
+    rf.zoom = clamp(Number(cfg.zoom) || 1, 1, 1.8);
+    rf.ignoreOverlay = cfg.ignore_overlay_cam !== false;
+    rf.track = cfg.track && Array.isArray(cfg.track.keyframes) ? cfg.track : null;
+    rf.busy = false;
+    rf.reqId += 1;
+    $('#rfZoom').value = rf.zoom;
+    $('#rfZoomLabel').textContent = `${rf.zoom.toFixed(2)}×`;
+    $('#rfIgnoreOverlay').checked = rf.ignoreOverlay;
+    const dur = Math.max(0.1, clip.end - clip.start);
+    $('#rfSeek').max = dur.toFixed(2);
+    $('#rfSeek').value = 0;
+    const v = $('#rfVideo');
+    v.pause();
+    $('#rfEmpty').hidden = !!clip.has_source_video;
+    $('#rfAnalyzeBtn').disabled = !clip.has_source_video;
+    if (clip.has_source_video && clip.source_stream_url) {
+      if (v.dataset.src !== clip.source_stream_url) {
+        v.dataset.src = clip.source_stream_url;
+        v.src = clip.source_stream_url;
+      } else {
+        try { v.currentTime = clip.start + 0.01; } catch (_) { /* noop */ }
+      }
+    } else {
+      v.removeAttribute('src');
+      v.dataset.src = '';
+      v.load();
+    }
+    showBusy(false);
+    renderReframeSidebar();
+  }
+
+  function setMode(mode) {
+    state.mode = mode === 'reframe' ? 'reframe' : 'manual';
+    state.root.classList.toggle('le-mode-reframe', state.mode === 'reframe');
+    state.root.querySelectorAll('.le-mode-btn').forEach((b) => {
+      const on = b.dataset.mode === state.mode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $('#leModeHint').textContent = state.mode === 'reframe'
+      ? 'A janela 9:16 anda sozinha seguindo rosto e ação.'
+      : 'Você posiciona câmera, gameplay e legenda.';
+    const saveBtn = state.root.querySelector('[data-act="save"]');
+    if (saveBtn) saveBtn.textContent = state.mode === 'reframe' ? 'Salvar reframe' : 'Salvar layout';
+    const v = $('#rfVideo');
+    if (state.mode === 'reframe') {
+      drawReframe();
+      if (!state.rf.track && state.clip && state.clip.has_source_video) analyzeReframe(false);
+    } else {
+      v.pause();
+      stopReframeLoop();
+      refresh();
+    }
+  }
+
+  function setReframeParam(key, value) {
+    const rf = state.rf;
+    if (rf[key] === value) return;
+    rf[key] = value;
+    renderReframeSidebar();
+    if (state.clip && state.clip.has_source_video) analyzeReframe(false);
+  }
+
+  function showBusy(on, text) {
+    $('#rfBusy').hidden = !on;
+    if (text) $('#rfBusyText').textContent = text;
+    $('#rfAnalyzeBtn').disabled = on || !(state.clip && state.clip.has_source_video);
+  }
+
+  async function analyzeReframe(force) {
+    if (!state.clip) return;
+    const rf = state.rf;
+    const reqId = ++rf.reqId;
+    rf.busy = true;
+    showBusy(true, 'Analisando rosto e movimento…');
+    const clipId = state.clip.id;
+    try {
+      const res = await fetch(`/api/clips/${clipId}/reframe/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          smoothing: rf.smoothing,
+          zoom: rf.zoom,
+          ignore_overlay_cam: rf.ignoreOverlay,
+          force: !!force,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (reqId !== rf.reqId || !state.clip || state.clip.id !== clipId) return; // resposta velha
+      if (!res.ok) { toast(data.detail || 'Não foi possível analisar o reframe.', 'error'); return; }
+      rf.track = data.track;
+      if (force) toast('Trajetória do reframe recalculada.', 'success');
+    } catch (_) {
+      if (reqId === rf.reqId) toast('Erro de rede ao analisar o reframe.', 'error');
+    } finally {
+      if (reqId === rf.reqId) {
+        rf.busy = false;
+        showBusy(false);
+        renderReframeSidebar();
+        drawReframe();
+      }
+    }
+  }
+
+  // mesma interpolação linear do render (reframe_engine.sample_track)
+  function sampleTrack(kf, t) {
+    if (!kf || !kf.length) return [0.5, 0.5];
+    if (t <= kf[0][0]) return [kf[0][1], kf[0][2]];
+    for (let i = 1; i < kf.length; i += 1) {
+      if (t < kf[i][0]) {
+        const a = kf[i - 1];
+        const u = (t - a[0]) / Math.max(1e-9, kf[i][0] - a[0]);
+        return [a[1] + (kf[i][1] - a[1]) * u, a[2] + (kf[i][2] - a[2]) * u];
+      }
+    }
+    const last = kf[kf.length - 1];
+    return [last[1], last[2]];
+  }
+
+  function windowSize(vw, vh) {
+    const zoom = state.rf.zoom || 1;
+    const ww = Math.min(vw, (vh * 9) / 16 / zoom);
+    const wh = Math.min(vh, (ww * 16) / 9);
+    return [ww / vw, wh / vh];
+  }
+
+  function currentRel() {
+    const v = $('#rfVideo');
+    if (!state.clip) return 0;
+    const dur = Math.max(0.1, state.clip.end - state.clip.start);
+    return clamp((v.currentTime || state.clip.start) - state.clip.start, 0, dur);
+  }
+
+  function drawReframe() {
+    if (!state.root || state.mode !== 'reframe' || !state.clip) return;
+    const v = $('#rfVideo');
+    const vw = v.videoWidth || 1920;
+    const vh = v.videoHeight || 1080;
+    const [fw, fh] = windowSize(vw, vh);
+    const t = currentRel();
+    const kf = state.rf.track ? state.rf.track.keyframes : [[0, 0.5, 0.5]];
+    let [cx, cy] = sampleTrack(kf, t);
+    if (state.rf.zoom <= 1.001) cy = 0.5;
+    const x0 = clamp(cx - fw / 2, 0, 1 - fw);
+    const y0 = clamp(cy - fh / 2, 0, 1 - fh);
+
+    const win = $('#rfWindow');
+    win.style.left = `${x0 * 100}%`;
+    win.style.top = `${y0 * 100}%`;
+    win.style.width = `${fw * 100}%`;
+    win.style.height = `${fh * 100}%`;
+    $('#rfShadeL').style.width = `${x0 * 100}%`;
+    $('#rfShadeR').style.left = `${(x0 + fw) * 100}%`;
+    const kind = currentKind(t);
+    $('#rfWindowTag').textContent = kind ? `9:16 · ${kind}` : '9:16';
+
+    // Short recortado
+    const canvas = $('#rfCanvas');
+    const stage = canvas.parentElement;
+    const dpr = window.devicePixelRatio || 1;
+    const pxW = Math.max(180, Math.round((stage.clientWidth || 270) * dpr));
+    const pxH = Math.round((pxW * 16) / 9);
+    if (canvas.width !== pxW) { canvas.width = pxW; canvas.height = pxH; }
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, pxW, pxH);
+    if (v.readyState >= 2 && v.videoWidth) {
+      try {
+        ctx.drawImage(v, x0 * vw, y0 * vh, fw * vw, fh * vh, 0, 0, pxW, pxH);
+      } catch (_) { /* vídeo ainda sem quadro */ }
+    }
+
+    // transporte
+    const dur = Math.max(0.1, state.clip.end - state.clip.start);
+    const seek = $('#rfSeek');
+    if (document.activeElement !== seek) seek.value = t.toFixed(2);
+    $('#rfTime').textContent = `${fmt(t)} / ${fmt(dur)}`;
+    drawChart(t, dur);
+  }
+
+  function currentKind(t) {
+    const tr = state.rf.track;
+    if (!tr || !Array.isArray(tr.samples) || !tr.samples.length) return '';
+    let best = tr.samples[0];
+    for (const s of tr.samples) { if (s[0] <= t) best = s; else break; }
+    return { face: 'rosto', faces: '2 rostos', motion: 'ação', saliency: 'atividade' }[best[2]] || '';
+  }
+
+  function drawChart(t, dur) {
+    const canvas = $('#rfChart');
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = canvas.clientWidth || 300;
+    const cssH = canvas.clientHeight || 70;
+    const W = Math.round(cssW * dpr);
+    const H = Math.round(cssH * dpr);
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, W, H);
+    const pad = 6 * dpr;
+    const X = (sec) => (sec / dur) * W;
+    const Y = (v) => pad + (1 - v) * (H - 2 * pad);
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1;
+    [0.25, 0.5, 0.75].forEach((g) => { ctx.beginPath(); ctx.moveTo(0, Y(g)); ctx.lineTo(W, Y(g)); ctx.stroke(); });
+    const tr = state.rf.track;
+    if (tr) {
+      ctx.strokeStyle = 'rgba(229,72,77,0.75)';
+      ctx.setLineDash([3 * dpr, 3 * dpr]);
+      (tr.cuts || []).forEach((c) => { ctx.beginPath(); ctx.moveTo(X(c), 0); ctx.lineTo(X(c), H); ctx.stroke(); });
+      ctx.setLineDash([]);
+      (tr.samples || []).forEach((s) => {
+        ctx.fillStyle = KIND_COLORS[s[2]] || '#888';
+        ctx.globalAlpha = 0.55;
+        ctx.fillRect(X(s[0]) - dpr, Y(s[1]) - dpr, 2 * dpr, 2 * dpr);
+      });
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2 * dpr;
+      ctx.beginPath();
+      (tr.keyframes || []).forEach((k, i) => {
+        const px = X(k[0]);
+        const py = Y(k[1]);
+        if (i === 0) { ctx.moveTo(0, py); ctx.lineTo(px, py); } else ctx.lineTo(px, py);
+      });
+      const kfs = tr.keyframes || [];
+      if (kfs.length) ctx.lineTo(W, Y(kfs[kfs.length - 1][1]));
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#22d3ee';
+    ctx.fillRect(X(t) - dpr, 0, 2 * dpr, H);
+  }
+
+  function renderReframeSidebar() {
+    const rf = state.rf;
+    state.root.querySelectorAll('[data-smooth]').forEach((b) => {
+      const on = b.dataset.smooth === rf.smoothing;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+    const st = (rf.track && rf.track.stats) || null;
+    const box = $('#rfStats');
+    if (!st) {
+      box.innerHTML = state.clip && state.clip.has_source_video
+        ? '<dt>Status</dt><dd>Ainda não analisado</dd>'
+        : '<dt>Status</dt><dd>Vídeo original indisponível</dd>';
+      return;
+    }
+    if (st.fallback) {
+      box.innerHTML = `<dt>Status</dt><dd>Sem análise (${escHtml(st.engine)}): janela centralizada</dd>`;
+      return;
+    }
+    const rows = [
+      ['Segue rosto', `${st.face_pct}% do tempo`],
+      ['Segue ação', `${st.motion_pct}% do tempo`],
+      ['Atividade visual', `${st.saliency_pct}% do tempo`],
+      ['Cortes de cena', String(st.cuts)],
+      ['Facecam fixa', st.overlay_cam_ignored ? 'detectada e ignorada' : 'não encontrada'],
+      ['Análise', `${st.analysis_seconds}s · ${escHtml(st.engine)}`],
+    ];
+    box.innerHTML = rows.map(([k, val]) => `<dt>${k}</dt><dd>${escHtml(val)}</dd>`).join('');
+  }
+
+  function togglePlay() {
+    const v = $('#rfVideo');
+    if (!v.src) return;
+    if (v.paused) v.play().catch(() => toast('Não foi possível tocar a prévia.', 'error'));
+    else v.pause();
+  }
+
+  function startReframeLoop() {
+    stopReframeLoop();
+    const tick = () => {
+      drawReframe();
+      const v = $('#rfVideo');
+      if (!v.paused && state.mode === 'reframe' && state.root.classList.contains('open')) {
+        state.rf.raf = requestAnimationFrame(tick);
+      }
+    };
+    state.rf.raf = requestAnimationFrame(tick);
+  }
+
+  function stopReframeLoop() {
+    if (state.rf.raf) cancelAnimationFrame(state.rf.raf);
+    state.rf.raf = 0;
+  }
+
   /* ---------- carregamento ---------- */
 
   function loadFrame(t) {
@@ -857,6 +1281,9 @@
   }
 
   function close() {
+    stopReframeLoop();
+    const v = state.root && $('#rfVideo');
+    if (v) { try { v.pause(); } catch (_) { /* noop */ } }
     if (state.root) state.root.classList.remove('open');
     document.body.classList.remove('le-noscroll');
     state.drag = null;
@@ -899,9 +1326,16 @@
     document.body.classList.add('le-noscroll');
     loadSavedLayouts();
     refresh();
+
+    const rfCfg = (clip.editor_config && clip.editor_config.reframe) || {};
+    const layoutOn = !!(hasSaved && saved.enabled);
+    const startReframe = rfCfg.enabled === true || (clip.crop_mode === 'reframe' && !layoutOn && rfCfg.enabled !== false);
+    resetReframe(clip, rfCfg);
+    setMode(startReframe ? 'reframe' : 'manual');
+
     if (clip.has_source_video) {
       loadFrame(t0);
-      if (!hasSaved) detectFacecam();
+      if (!hasSaved && !startReframe) detectFacecam();
     }
   }
 

@@ -40,7 +40,7 @@ from app.services.render_guard import RenderBusyError
 from app.services.auth_youtube import YouTubeAuthManager, get_client_secrets_path
 
 BOOT_ID = str(uuid.uuid4())
-VALID_CROP_MODES = {"split_screen", "blur_bg", "face_tracking", "three", "four"}
+VALID_CROP_MODES = {"split_screen", "blur_bg", "face_tracking", "reframe", "three", "four"}
 SECRET_SETTING_KEYS = {"GEMINI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"}
 
 app = FastAPI(
@@ -690,6 +690,15 @@ def _parse_editor_config(raw: Optional[str]) -> Dict[str, Any]:
         return {}
 
 
+def _slim_editor_config(cfg: Dict[str, Any], full: bool) -> Dict[str, Any]:
+    """Na listagem de clipes, tira as amostras da análise do reframe (só a prévia usa)."""
+    rf = cfg.get("reframe")
+    if not full and isinstance(rf, dict) and isinstance(rf.get("track"), dict) and "samples" in rf["track"]:
+        cfg = dict(cfg)
+        cfg["reframe"] = dict(rf, track={k: v for k, v in rf["track"].items() if k != "samples"})
+    return cfg
+
+
 def _load_clip_words(clip: ClipSegment) -> list:
     """Palavras da legenda do clipe (editadas > vídeo > cache da transcrição automática da janela)."""
     try:
@@ -732,7 +741,7 @@ def _serialize_clip(c: ClipSegment, include_words: bool = False) -> Dict[str, An
         "liked": bool(c.liked),
         "category": c.category,
         "crop_mode": c.crop_mode or "split_screen",
-        "editor_config": _parse_editor_config(c.editor_config_json),
+        "editor_config": _slim_editor_config(_parse_editor_config(c.editor_config_json), include_words),
         "status": c.status,
         "queue_rank": c.queue_rank,
         "is_ready": is_ready,
@@ -1053,7 +1062,11 @@ def update_clip(clip_id: int, payload: Dict[str, Any], db: Session = Depends(get
         clip.liked = bool(payload["liked"])
     if isinstance(payload.get("editor_config"), dict):
         merged = _parse_editor_config(clip.editor_config_json)
-        merged.update(payload["editor_config"])
+        incoming = dict(payload["editor_config"])
+        # reframe: mescla (o painel manda só o modo/parâmetros; a trajetória analisada fica)
+        if isinstance(incoming.get("reframe"), dict) and isinstance(merged.get("reframe"), dict):
+            incoming["reframe"] = {**merged["reframe"], **incoming["reframe"]}
+        merged.update(incoming)
         clip.editor_config_json = json.dumps(merged, ensure_ascii=False)
 
     clip.start_time = round(new_start, 1)
@@ -1145,6 +1158,45 @@ def clip_detect_facecam(clip_id: int, db: Session = Depends(get_db)):
         "samples_matched": box.get("samples_matched", 0),
         "src": {"x": box.get("rel_x"), "y": box.get("rel_y"), "w": box.get("rel_w"), "h": box.get("rel_h")},
     }
+
+
+@app.post("/api/clips/{clip_id}/reframe/analyze")
+def clip_reframe_analyze(clip_id: int, payload: Optional[Dict[str, Any]] = None, db: Session = Depends(get_db)):
+    """Reframe inteligente 16:9 -> 9:16: analisa rosto/ação no trecho e devolve a trajetória
+    da janela 9:16 (keyframes) para a prévia do painel. A trajetória fica guardada no
+    editor_config do clipe e é reaproveitada no render se nada mudar."""
+    from app.services.reframe_engine import SmartReframer, normalize_params, track_matches
+
+    clip = db.query(ClipSegment).filter(ClipSegment.id == clip_id).first()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clipe não encontrado.")
+    video = clip.video
+    if not video or not video.video_path or not os.path.exists(video.video_path):
+        raise HTTPException(status_code=404, detail="Vídeo original não disponível em disco: baixe ou restaure do Drive para analisar o reframe.")
+    body = payload if isinstance(payload, dict) else {}
+    params = normalize_params(body)
+    start, end = float(clip.start_time), float(clip.end_time)
+
+    ed_cfg = _parse_editor_config(clip.editor_config_json)
+    rf = ed_cfg.get("reframe") if isinstance(ed_cfg.get("reframe"), dict) else {}
+    cached = rf.get("track")
+    if not body.get("force") and track_matches(cached, start, end, params):
+        return {"success": True, "cached": True, "track": cached}
+
+    try:
+        track = SmartReframer().analyze(video.video_path, start, end, params)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Falha na análise do reframe: {e}")
+
+    db.refresh(clip)
+    ed_cfg = _parse_editor_config(clip.editor_config_json)
+    rf = ed_cfg.get("reframe") if isinstance(ed_cfg.get("reframe"), dict) else {}
+    rf.update(params)
+    rf["track"] = track
+    ed_cfg["reframe"] = rf
+    clip.editor_config_json = json.dumps(ed_cfg, ensure_ascii=False)
+    db.commit()
+    return {"success": True, "cached": False, "track": track}
 
 
 def _load_saved_layouts(db: Session) -> list:
