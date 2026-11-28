@@ -110,6 +110,22 @@ class HighlightAnalyzer:
         with open(video.transcript_path, "r", encoding="utf-8") as f:
             transcript_data = json.load(f)
 
+        # Detecção multimodal de melhores momentos (áudio + fala + visual) antes de cortar
+        moment_det = None
+        try:
+            from app.services.moment_detector import MomentDetector
+            moment_det = MomentDetector(self.db)
+            moment_det.detect(video_id)
+        except Exception as exc:
+            logger.warning("Detector de melhores momentos falhou para %s (seguindo sem ele): %s", video_id, exc)
+            moment_det = None
+
+        # Modo manual: só sugere os momentos no painel; o usuário escolhe quais viram clipes
+        if moment_det is not None and not moment_det.auto_clip_enabled():
+            video.status = "processed"
+            self.db.commit()
+            return []
+
         duration = float(video.duration_seconds or transcript_data.get("duration") or 600.0)
         if duration < min_dur + 2:
             min_dur = max(5.0, duration * 0.5)
@@ -138,6 +154,7 @@ class HighlightAnalyzer:
             min_clips=min(min_clips, target_clips),
             min_dur=min_dur,
             max_dur=max_dur,
+            moment_det=moment_det,
         )
 
         # Completa com detector híbrido se a LLM devolveu menos cortes que o mínimo
@@ -152,7 +169,15 @@ class HighlightAnalyzer:
             )
             candidates.extend(extra)
 
+        # Trava de qualidade: só cria cortes cujo score atinja MIN_VIRALITY_SCORE (padrão 88)
+        min_score_row = self.db.query(SystemSetting).filter(SystemSetting.key == "MIN_VIRALITY_SCORE").first()
+        try:
+            min_score = max(1, min(100, int(str(min_score_row.value).strip()))) if (min_score_row and min_score_row.value) else 88
+        except Exception:
+            min_score = 88
+
         saved_clips: List[ClipSegment] = []
+        skipped_low_score = 0
         for cand in candidates:
             if len(saved_clips) >= target_clips:
                 break
@@ -167,6 +192,11 @@ class HighlightAnalyzer:
             if clip_dur < min_dur or clip_dur > max_dur + 2.0:
                 continue
 
+            cand_score = max(1, min(100, int(cand.get("virality_score", 0) or 0)))
+            if cand_score < min_score:
+                skipped_low_score += 1
+                continue
+
             is_over, _ = self.dedup.is_overlapping(video_id, s, e)
             if not is_over:
                 seg = self.dedup.register_segment(
@@ -176,26 +206,31 @@ class HighlightAnalyzer:
                     title=str(cand.get("title") or f"Corte de {video.title[:45]}")[:240],
                     hook_text=str(cand.get("hook_text") or "")[:280],
                     summary=str(cand.get("summary") or ""),
-                    virality_score=max(1, min(100, int(cand.get("virality_score", 85)))),
+                    virality_score=cand_score,
                     category=str(cand.get("category") or "highlight")[:45],
                     suggested_by=provider_used,
                 )
-                base_sc = seg.virality_score or 85
+                base_sc = seg.virality_score or min_score
                 seg.hook_score = max(1, min(100, int(cand.get("hook_score", min(99, base_sc + 2)))))
                 seg.pacing_score = max(1, min(100, int(cand.get("pacing_score", max(60, base_sc - 1)))))
                 seg.story_score = max(1, min(100, int(cand.get("story_score", base_sc))))
                 seg.crop_mode = default_crop
                 try:
                     from app.services.seo_engine import ViralSEOEngine
-                    seo = ViralSEOEngine(self.db).generate_for_clip(seg, prefer_llm=False)
-                    # Se veio do detector offline, troca título bruto/cortado pelo título PT-BR de alto CTR
-                    if not provider_used.startswith("ai:"):
+                    seo = ViralSEOEngine(self.db).generate_for_clip(seg, prefer_llm=True)
+                    if seo.get("title"):
                         seg.title = seo["title"]
                     ed_cfg = {"seo_description": seo["description"], "seo_tags": seo["tags_csv"], "seo_hashtags": seo["hashtags_str"]}
                     seg.editor_config_json = json.dumps(ed_cfg, ensure_ascii=False)
                 except Exception:
                     pass
                 saved_clips.append(seg)
+
+        if moment_det is not None:
+            try:
+                moment_det.mark_clips_from_candidates(video_id, saved_clips)
+            except Exception as exc:
+                logger.debug("Não foi possível marcar momentos usados: %s", exc)
 
         video.status = "processed"
         self.db.commit()
@@ -228,10 +263,17 @@ class HighlightAnalyzer:
         min_clips: int,
         min_dur: float,
         max_dur: float,
+        moment_det=None,
     ) -> tuple[List[Dict[str, Any]], str]:
         segments = transcript_data.get("segments", [])
+        moment_cands: List[Dict[str, Any]] = []
+        if moment_det is not None:
+            try:
+                moment_cands = moment_det.candidates_for_analyzer(video.id, available_windows, min_dur, max_dur)
+            except Exception as exc:
+                logger.debug("Momentos indisponíveis para o analisador: %s", exc)
         if not segments:
-            return [], "acoustic_hybrid"
+            return (moment_cands[:target_clips], "moments") if moment_cands else ([], "acoustic_hybrid")
 
         provider = self._get_setting("AI_PROVIDER", default="offline").lower()
         gemini_key = self._get_setting("GEMINI_API_KEY", env_fallback="GEMINI_API_KEY")
@@ -248,6 +290,16 @@ class HighlightAnalyzer:
             target_clips=target_clips,
         )
         user_prompt = self._build_transcript_prompt(video.title, segments, available_windows)
+        if moment_det is not None:
+            try:
+                hints = moment_det.prompt_hints(video.id)
+                if hints:
+                    user_prompt += (
+                        "\n\nMOMENTOS FORTES DETECTADOS POR SINAIS (picos de áudio, fala e visual). "
+                        "Use como pistas, priorize-os se a fala confirmar:\n" + hints
+                    )
+            except Exception:
+                pass
 
         from app.services.key_pool import execute_with_key_pool
 
@@ -285,6 +337,10 @@ class HighlightAnalyzer:
                     break
             except Exception as exc:
                 logger.warning("Falha na chamada LLM '%s' (caindo para fallback): %s", name, exc)
+
+        if not detected_list and moment_cands:
+            detected_list = moment_cands[:target_clips]
+            used_provider = "moments"
 
         if not detected_list:
             detected_list = self._hybrid_acoustic_text_detector(

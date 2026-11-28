@@ -2,10 +2,12 @@
 
 const VIEW_TITLES = {
   clips: 'Clipes 9:16',
+  moments: 'Melhores Momentos',
   queue: 'Fila & Esteira',
   calendar: 'Agenda Semanal (4/dia × 7 dias)',
   experiments: 'Laboratório 7 Dias — Testes A/B por Canal',
   analytics: 'Analytics Real, BGM & Google Drive',
+  aichat: 'Chat com as IAs & Estúdio de Compilados',
   timeline: 'Inspetor de Deduplicação & Linha do Tempo',
   presets: 'Estilo de Legendas & Presets',
   channels: 'Canais Monitorados 24/7',
@@ -105,10 +107,12 @@ function switchView(view) {
 
 function refreshCurrentView() {
   if (currentView === 'clips') loadClips();
+  else if (currentView === 'moments') loadMomentsView();
   else if (currentView === 'queue') loadVideosTable();
   else if (currentView === 'calendar') loadCalendar();
   else if (currentView === 'experiments') loadExperimentsView();
   else if (currentView === 'analytics') loadAnalyticsAndStorageView();
+  else if (currentView === 'aichat') loadAiChatView();
   else if (currentView === 'timeline') loadVideosForTimeline();
   else if (currentView === 'presets') {
     loadSettingsIntoUI();
@@ -141,6 +145,7 @@ function applyStatusData(data) {
   setText('navCountClips', data.clips_total ?? 0);
   setText('navCountScheduled', data.scheduled_posts ?? 0);
   setText('navCountDest', data.destination_channels ?? 0);
+  setText('navCountMoments', data.moments_suggested ?? 0);
 
   if (data.pipeline) {
     renderPipelineLive(data.pipeline);
@@ -205,7 +210,8 @@ function handleRealtimeStatusPayload(data) {
   const modalOpen = Boolean(
     document.getElementById('editPostModal')?.classList.contains('open') ||
     document.getElementById('editClipModal')?.classList.contains('open') ||
-    document.getElementById('wordsEditorModal')?.classList.contains('open')
+    document.getElementById('wordsEditorModal')?.classList.contains('open') ||
+    document.getElementById('momentModal')?.classList.contains('open')
   );
   if (lastSnapshot && lastSnapshot !== snap && !dndActive && !modalOpen) {
     refreshCurrentView();
@@ -805,21 +811,28 @@ async function loadCalendar() {
         </div>
         <div class="cal-slots">
           ${day.slots.map((s) => {
-            const isExternal = Boolean(s.is_external || (s.is_filled && !s.post_id));
-            const stLabel = s.is_simulated ? 'SIMULADO'
+            const isExpReserved = Boolean(s.is_experiment_reserved || s.status === 'experiment_reserved');
+            const isExternal = Boolean(!isExpReserved && (s.is_external || (s.is_filled && !s.post_id)));
+            const isExpPost = Boolean(s.is_experiment && !isExpReserved);
+            const baseLabel = s.is_simulated ? 'SIMULADO'
+              : isExpReserved ? 'LAB RESERVADO'
               : isExternal ? 'YT EXTERNO'
               : s.status === 'scheduled_on_youtube' ? 'NO YOUTUBE'
               : s.status === 'awaiting_oauth' ? 'SEM OAUTH'
               : s.status === 'pending' ? 'AGENDADO'
               : s.status === 'failed' ? 'ERRO'
               : 'VAGO';
-            const movable = s.is_filled && !isExternal && (EDITABLE_POST_STATUSES.includes(s.status) || s.is_simulated);
-            const stCls = s.status === 'scheduled_on_youtube' ? 'badge-ok'
+            const stLabel = isExpPost ? `LAB · ${baseLabel}` : baseLabel;
+            const movable = s.is_filled && !isExternal && !isExpReserved && (EDITABLE_POST_STATUSES.includes(s.status) || s.is_simulated);
+            const stCls = isExpReserved ? 'badge-warn'
+              : s.status === 'scheduled_on_youtube' ? 'badge-ok'
               : s.status === 'awaiting_oauth' ? 'badge-warn'
               : s.status === 'failed' ? 'badge-err'
               : s.is_filled ? 'badge-info' : '';
             const safeYtUrl = s.youtube_url ? esc(s.youtube_url) : '';
             const clickAttr = !s.is_filled ? ''
+              : isExpReserved
+                ? `onclick="switchView('experiments')" title="Horário reservado no Lab de Testes — clique para abrir o Lab"`
               : isExternal
                 ? (safeYtUrl
                     ? `onclick="window.open('${safeYtUrl}', '_blank', 'noopener')" title="Vídeo agendado diretamente no YouTube — clique para abrir"`
@@ -838,10 +851,12 @@ async function loadCalendar() {
                   <div class="cal-slot-title" title="${esc(s.clip.title)}">${esc(s.clip.title)}</div>
                   ${!isExternal ? platformChips(s.platforms) : ''}
                   <div class="cal-slot-foot">
-                    ${isExternal
-                      ? `<span>YouTube Studio</span>${safeYtUrl ? `<a class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px; text-decoration:none;" href="${safeYtUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Abrir ↗</a>` : ''}`
-                      : `<span>${esc(s.clip.duration)}s · S${esc(s.clip.score)}</span>
-                         <button class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px;" onclick="event.stopPropagation(); removeScheduledPost(${Number(s.post_id)})">Remover</button>`
+                    ${isExpReserved
+                      ? `<span>Lab de Testes</span><button class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px;" onclick="event.stopPropagation(); switchView('experiments')">Abrir Lab</button>`
+                      : isExternal
+                        ? `<span>YouTube Studio</span>${safeYtUrl ? `<a class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px; text-decoration:none;" href="${safeYtUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Abrir ↗</a>` : ''}`
+                        : `<span>${esc(s.clip.duration)}s · S${esc(s.clip.score)}</span>
+                           <button class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px;" onclick="event.stopPropagation(); removeScheduledPost(${Number(s.post_id)})">Remover</button>`
                     }
                   </div>
                 ` : '<div style="font-size:11px; color:var(--text-muted);">Horário disponível</div>'}
@@ -2269,6 +2284,11 @@ async function loadExperimentsView() {
       sel.value = hasPrev ? prev : 'all';
     }
 
+    const startEl = document.getElementById('expStartDate');
+    if (startEl && !startEl.value) {
+      startEl.value = _nextBusinessDayIso();
+    }
+
     const listEl = document.getElementById('experimentsCardsList');
     if (!listEl) return;
 
@@ -2312,9 +2332,24 @@ async function loadExperimentsView() {
   }
 }
 
+function _nextBusinessDayIso() {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  while (d.getDay() === 0 || d.getDay() === 6) {
+    d.setDate(d.getDate() + 1);
+  }
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 async function launchWeeklyExperiment() {
   const chVal = document.getElementById('expTargetChannel')?.value || 'all';
   const postsPerDay = Number(document.getElementById('expPostsPerDay')?.value || 4);
+  const durationDays = Number(document.getElementById('expDurationDays')?.value || 7);
+  const startDateInput = document.getElementById('expStartDate');
+  const startDate = (startDateInput?.value || '').trim() || _nextBusinessDayIso();
   const btn = document.getElementById('btnLaunchExperiment');
   if (btn) { btn.disabled = true; btn.textContent = 'Gerando matriz...'; }
   try {
@@ -2323,26 +2358,27 @@ async function launchWeeklyExperiment() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         channel_id: chVal === 'all' ? 'all' : Number(chVal),
-        days: 7,
+        days: durationDays,
+        start_date: startDate,
         posts_per_day: postsPerDay,
         auto_fill: true,
         apply_variants: true,
-        include_analyzed: false,
+        include_analyzed: true,
       }),
     });
     const data = await res.json();
     if (!res.ok) {
-      showToast(data.detail || 'Erro ao iniciar semana de teste.', 'error');
+      showToast(data.detail || 'Erro ao iniciar teste.', 'error');
       return;
     }
     const first = data.experiments?.[0];
     if (first?.id) activeExperimentId = first.id;
-    showToast(`Semana de teste iniciada em ${data.count} canal(is)!`, 'success');
+    showToast(`Teste de ${durationDays} dia(s) iniciado a partir de ${startDate} em ${data.count} canal(is)!`, 'success');
     await loadExperimentsView();
   } catch (e) {
     showToast('Erro de rede ao lançar experimento.', 'error');
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Rodar semana de teste (7 dias)'; }
+    if (btn) { btn.disabled = false; btn.textContent = 'Iniciar Teste'; }
   }
 }
 
@@ -3291,3 +3327,215 @@ async function retryPublication(pubId, now) {
   const postId = Number(document.getElementById('editPostId').value);
   setTimeout(() => { if (document.getElementById('editPostModal')?.classList.contains('open')) openEditPostModal(postId); }, 6000);
 }
+
+/* ==========================================
+   CANCELAR AGENDADOS EM MASSA + CHAT IA + COMPILADOS
+   ========================================== */
+
+let _aiChatActionCache = [];
+
+async function cancelAllScheduledPosts(onlyBelowScore = null) {
+  const msg = onlyBelowScore != null
+    ? `Cancelar todos os vídeos agendados com Score abaixo de ${onlyBelowScore}?`
+    : 'Cancelar TODOS os vídeos agendados em todos os canais?\n\nOs clipes continuam salvos em Clipes 9:16 e apenas clipes com Score ≥ 88 voltarão a ser agendados automaticamente.';
+  if (!confirm(msg)) return;
+  try {
+    const res = await fetch('/api/scheduler/cancel-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ only_below_score: onlyBelowScore, delete_from_youtube: false }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.detail || 'Erro ao cancelar agendamentos.', 'error');
+      return;
+    }
+    showToast(`${data.cancelled_count || 0} agendamento(s) cancelado(s)!`, 'success');
+    await Promise.all([loadCalendar(), fetchStatus()]);
+  } catch (e) {
+    showToast('Erro de rede ao cancelar agendamentos.', 'error');
+  }
+}
+
+async function loadAiChatView() {
+  try {
+    const [histRes] = await Promise.all([
+      fetch('/api/ai/chat/history'),
+      loadCompilationsList(),
+    ]);
+    const histData = histRes.ok ? await histRes.json() : { history: [] };
+    renderAiChatMessages(histData.history || []);
+  } catch (e) {
+    showToast('Erro ao carregar Chat IA.', 'error');
+  }
+}
+
+function renderAiChatMessages(history) {
+  const box = document.getElementById('aiChatMessages');
+  if (!box) return;
+  _aiChatActionCache = [];
+  if (!history || !history.length) {
+    box.innerHTML = `<div style="color:var(--text-muted); font-size:13px;">Mande um tema ou pergunta para a IA propor Vídeos Longos (16:9), Shorts Compilados (9:16) e melhorias de SEO...</div>`;
+    return;
+  }
+  box.innerHTML = history.map((m) => {
+    const isUser = m.role === 'user';
+    const actions = Array.isArray(m.actions) ? m.actions : [];
+    const actionsHtml = actions.length
+      ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">` +
+        actions.map((act) => {
+          const idx = _aiChatActionCache.length;
+          _aiChatActionCache.push(act);
+          return `<button class="btn btn-primary btn-sm" onclick="runAiChatAction(${idx})">${esc(act.label || 'Executar')}</button>`;
+        }).join('') +
+        `</div>`
+      : '';
+    const provBadge = !isUser && m.provider
+      ? `<span class="badge badge-info" style="font-size:9.5px; margin-left:6px;">${esc(String(m.provider).toUpperCase())}</span>`
+      : '';
+    return `
+      <div style="align-self:${isUser ? 'flex-end' : 'flex-start'}; max-width:90%; padding:10px 12px; border-radius:10px; background:${isUser ? 'rgba(239,68,68,0.16)' : 'var(--bg-surface)'}; border:1px solid var(--border-subtle);">
+        <div style="font-size:11px; color:var(--text-muted); margin-bottom:4px;">
+          <strong>${isUser ? 'Você' : 'IA Diretor Criativo'}</strong>${provBadge}
+        </div>
+        <div style="font-size:13px; white-space:pre-wrap; line-height:1.45;">${esc(m.content || '')}</div>
+        ${actionsHtml}
+      </div>
+    `;
+  }).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+function useAiChatPrompt(text) {
+  const inp = document.getElementById('aiChatInput');
+  if (inp) {
+    inp.value = text;
+    inp.focus();
+  }
+}
+
+async function sendAiChatMessage(ev) {
+  if (ev) ev.preventDefault();
+  const inp = document.getElementById('aiChatInput');
+  const btn = document.getElementById('btnSendAiChat');
+  const provider = document.getElementById('aiChatProvider')?.value || 'auto';
+  const msg = (inp?.value || '').trim();
+  if (!msg) return;
+  if (inp) inp.value = '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Pensando...'; }
+  try {
+    const res = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: msg, provider }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.detail || 'Erro ao conversar com a IA.', 'error');
+      return;
+    }
+    renderAiChatMessages(data.history || []);
+  } catch (e) {
+    showToast('Erro de rede ao enviar mensagem para a IA.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Enviar'; }
+  }
+}
+
+async function clearAiChatHistory() {
+  try {
+    await fetch('/api/ai/chat/history', { method: 'DELETE' });
+    renderAiChatMessages([]);
+    showToast('Histórico do chat limpo.', 'success');
+  } catch (e) {
+    showToast('Erro ao limpar chat.', 'error');
+  }
+}
+
+async function runAiChatAction(actionIdx) {
+  const act = _aiChatActionCache[actionIdx];
+  if (!act) return;
+  if (act.type === 'cancel_scheduled') {
+    await cancelAllScheduledPosts(act.payload?.only_below_score ?? null);
+    return;
+  }
+  if (act.type === 'build_compilation') {
+    showToast(`Renderizando compilado "${act.payload?.theme || ''}"... aguarde alguns segundos.`, 'info');
+    try {
+      const res = await fetch('/api/compilations/build', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(act.payload || {}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.detail || 'Erro ao compilar vídeo.', 'error');
+        return;
+      }
+      showToast(`Compilado pronto: ${data.title} (${data.duration}s · ${data.resolution})!`, 'success');
+      await loadCompilationsList();
+    } catch (e) {
+      showToast('Erro de rede ao compilar vídeo.', 'error');
+    }
+  }
+}
+
+async function buildCompilationFromForm() {
+  const theme = (document.getElementById('compThemeInput')?.value || '').trim();
+  const title = (document.getElementById('compTitleInput')?.value || '').trim();
+  const mode = document.getElementById('compModeSelect')?.value || 'long_16_9';
+  const minScore = Number(document.getElementById('compMinScore')?.value || 88);
+  if (!theme) {
+    showToast('Digite um tema para o compilado.', 'error');
+    return;
+  }
+  const btn = document.getElementById('btnBuildCompilation');
+  if (btn) { btn.disabled = true; btn.textContent = 'Renderizando...'; }
+  try {
+    const res = await fetch('/api/compilations/build', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ theme, title: title || null, mode, min_score: minScore }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.detail || 'Erro ao gerar compilado.', 'error');
+      return;
+    }
+    showToast(`Compilado renderizado: ${data.title} (${data.duration}s · ${data.clip_count} clipes)!`, 'success');
+    await loadCompilationsList();
+  } catch (e) {
+    showToast('Erro de rede ao renderizar compilado.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Renderizar Compilado'; }
+  }
+}
+
+async function loadCompilationsList() {
+  const el = document.getElementById('compilationsList');
+  if (!el) return;
+  try {
+    const res = await fetch('/api/compilations');
+    const items = res.ok ? await res.json() : [];
+    if (!items.length) {
+      el.innerHTML = `<div style="color:var(--text-muted); font-size:12.5px;">Nenhum compilado renderizado ainda.</div>`;
+      return;
+    }
+    el.innerHTML = items.map((it) => `
+      <div style="padding:10px; border:1px solid var(--border-subtle); border-radius:8px; background:var(--bg-input); display:flex; flex-direction:column; gap:6px;">
+        <div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
+          <strong style="font-size:12.5px;">${esc(it.title)}</strong>
+          <span class="badge ${it.mode === 'long_16_9' ? 'badge-info' : 'badge-ok'}" style="font-size:10px;">${it.mode === 'long_16_9' ? 'LONGO 16:9' : 'SHORT 9:16'}</span>
+        </div>
+        <div style="font-size:11.5px; color:var(--text-muted);">${esc(it.clip_count)} clipes · ${esc(it.duration)}s · ${esc(it.resolution)} · ${esc(it.file_size_mb)} MB</div>
+        <video src="${esc(it.media_url)}" controls preload="metadata" style="width:100%; max-height:180px; border-radius:6px; background:#000;"></video>
+        <div style="display:flex; gap:6px;">
+          <a class="btn btn-sm" href="${esc(it.media_url)}" download style="text-decoration:none;">⬇ Baixar MP4</a>
+        </div>
+      </div>
+    `).join('');
+  } catch (e) {
+    el.innerHTML = `<div style="color:var(--text-muted); font-size:12.5px;">Erro ao carregar compilados.</div>`;
+  }
+}
+
