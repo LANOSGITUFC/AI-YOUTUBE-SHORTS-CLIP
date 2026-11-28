@@ -202,6 +202,8 @@ def init_db():
             ("TIMEZONE", "America/Sao_Paulo", "Fuso horário IANA usado para converter publishAt do YouTube"),
             ("METRICS_AUTO_WEIGHTS", "false", "Métricas pós-publicação ajustam automaticamente os pesos dos canais de destino"),
             ("METRICS_DEMO_MODE", "true", "Gera métricas simuladas para Shorts sem dados reais do YouTube (até conectar o OAuth)"),
+            ("MOMENTS_AUTO_CLIP", "true", "Esteira 24/7 transforma os melhores momentos detectados em clipes sozinha (false = só sugere no painel)"),
+            ("MOMENTS_VISUAL_MODE", "auto", "Análise visual dos melhores momentos: auto, full (todos os quadros), keyframes (rápida) ou off"),
             ("YT_COOKIES_BROWSER", "", "Navegador opcional para cookies do yt-dlp (chrome, firefox, brave)"),
             ("STUDIO_PRESET_JSON", json.dumps({
                 "font_name": "auto",
