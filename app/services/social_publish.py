@@ -223,8 +223,10 @@ def parse_pasted_redirect(raw: str) -> Tuple[Optional[str], Optional[str], Optio
 def complete_oauth(db: Session, code: str, state: Optional[str], platform_hint: Optional[str] = None) -> PlatformAccount:
     _prune_pending()
     pending = _PENDING_OAUTH.pop(state, None) if state else None
+    if state and not pending:
+        raise PlatformError("Pedido de login expirou ou o servidor reiniciou. Clique em Conectar de novo.")
     if not pending:
-        # Sem state (ou servidor reiniciado): usa o pedido de login mais recente da plataforma
+        # Colou só o code (sem state): usa o pedido de login mais recente da plataforma
         candidates = [(k, v) for k, v in _PENDING_OAUTH.items() if not platform_hint or v["platform"] == platform_hint]
         if not candidates:
             raise PlatformError("Pedido de login expirou ou o servidor reiniciou. Clique em Conectar de novo.")
