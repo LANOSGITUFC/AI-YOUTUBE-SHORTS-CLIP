@@ -433,7 +433,7 @@ body.le-noscroll { overflow: hidden; }
   .le-mode { width: 100%; }
   .le-mode-btn { padding: 0 8px; }
   .le-mode-hint { display: none; }
-  .rf-out { width: min(100%, 300px); }
+  .rf-body .rf-out { width: min(100%, 300px); }
   .le-dst { width: min(100%, 360px); }
   .le-toolbar { padding: 8px 12px; }
   .le-presets { flex-wrap: nowrap; overflow-x: auto; width: 100%; padding-bottom: 2px; }
