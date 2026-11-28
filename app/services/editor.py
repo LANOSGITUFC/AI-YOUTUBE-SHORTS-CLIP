@@ -25,6 +25,7 @@ from app.services.transcriber import resolve_clip_words
 from app.services.facecam_detector import FacecamDetector
 from app.services.layout_engine import normalize_layout, build_custom_layout_filter, caption_style_overrides
 from app.services.effects import VideoEffectsEngine
+from app.services.hook_engine import AutoHookEngine, hook_enabled_for, auto_hook_seconds
 from app.services.render_guard import clip_render_lock, validate_mp4, remember_valid, RenderBusyError  # noqa: F401
 
 CLIPS_DIR = "./data/clips"
@@ -284,9 +285,20 @@ class VideoEditor:
         framing = ed_cfg.get("framing") if isinstance(ed_cfg.get("framing"), dict) else {}
         progress_bar = bool(ed_cfg.get("progress_bar", ed_cfg.get("progressBar", False)))
         headline_text = str(ed_cfg.get("headline_text") or "").strip()
-        hook_enabled = bool(ed_cfg.get("hook_enabled", False))
-        hook_banner_text = str(ed_cfg.get("hook_banner_text") or "").strip()
-        hook_duration = max(2.0, min(6.0, float(ed_cfg.get("hook_duration", 4.0) or 4.0)))
+        # Gancho automático: abertura de 2s com o trecho mais forte (ligado por padrão; o clipe pode desligar)
+        hook_enabled = hook_enabled_for(self.db, ed_cfg)
+        hook_engine = AutoHookEngine(self.db)
+        auto_hook: Dict[str, Any] = {}
+        if hook_enabled:
+            try:
+                auto_hook = hook_engine.ensure(clip) or {}
+                ed_cfg = self._load_clip_editor_config(clip)
+            except Exception as exc:
+                logger.warning("Gancho automático falhou no clipe #%s (usando o teaser clássico): %s", clip_id, exc)
+                auto_hook = {}
+        hook_banner_text = str(ed_cfg.get("hook_banner_text") or auto_hook.get("overlay_text") or "").strip()
+        default_hook_dur = auto_hook.get("duration") or auto_hook_seconds(self.db)
+        hook_duration = max(1.5, min(6.0, float(ed_cfg.get("hook_duration") or default_hook_dur)))
         remove_silences = bool(ed_cfg.get("remove_silences", ed_cfg.get("removeSilence", False)))
         watermark_text = str(ed_cfg.get("watermark_text") if ed_cfg.get("watermark_text") is not None else preset.get("watermark_text", "")).strip()
         watermark_pos = str(preset.get("watermark_position") or "top-right")
@@ -336,12 +348,21 @@ class VideoEditor:
         hook_teaser_window: Optional[Tuple[float, float]] = None
         main_body_duration = eff_duration
         if hook_enabled and eff_duration >= 10.0:
-            ts, te = self._pick_climax_teaser_window(
-                audio_path=video.audio_path,
-                clip_start=start_sec,
-                clip_duration=eff_duration,
-                teaser_duration=hook_duration,
-            )
+            auto_win = None
+            if auto_hook.get("start") is not None:
+                try:
+                    auto_win = hook_engine.teaser_window(clip, kept_intervals, eff_duration)
+                except Exception:
+                    auto_win = None
+            if auto_win:
+                ts, te = auto_win
+            else:
+                ts, te = self._pick_climax_teaser_window(
+                    audio_path=video.audio_path,
+                    clip_start=start_sec,
+                    clip_duration=eff_duration,
+                    teaser_duration=hook_duration,
+                )
             hook_teaser_window = (ts, te)
             actual_hook_dur = max(1.5, te - ts)
             main_body_duration = min(eff_duration, max(8.0, 59.5 - actual_hook_dur))
@@ -523,13 +544,22 @@ class VideoEditor:
                 err_tail = (res.stderr or "MP4 inválido ou corrompido (reprovado no ffprobe/decodificação)")[-500:]
                 raise RuntimeError(f"Falha ao renderizar clipe #{clip_id}: {err_tail}")
 
-            # 6. Thumbnail vertical (gerado do MP4 validado antes da troca atômica)
-            thumb_time = max(0.1, min(eff_duration - 0.1, eff_duration / 2.0))
-            subprocess.run(
-                ["ffmpeg", "-y", "-ss", str(thumb_time), "-i", tmp_clip_path, "-vframes", "1", "-q:v", "2", tmp_thumb_path],
-                capture_output=True,
-                timeout=30,
-            )
+            # 6. Thumbnail automática: melhor quadro do MP4 validado + texto do gancho (fallback: quadro do meio)
+            thumb_ok = False
+            try:
+                body_offset = max(1.5, hook_teaser_window[1] - hook_teaser_window[0]) if hook_teaser_window else 0.0
+                thumb_ok = bool(hook_engine.build_thumbnails(
+                    clip, tmp_clip_path, tmp_thumb_path, body_offset=body_offset, eff_duration=eff_duration,
+                ).get("success"))
+            except Exception as exc:
+                logger.warning("Thumbnail automática falhou no clipe #%s: %s", clip_id, exc)
+            if not thumb_ok:
+                thumb_time = max(0.1, min(eff_duration - 0.1, eff_duration / 2.0))
+                subprocess.run(
+                    ["ffmpeg", "-y", "-ss", str(thumb_time), "-i", tmp_clip_path, "-vframes", "1", "-q:v", "2", tmp_thumb_path],
+                    capture_output=True,
+                    timeout=30,
+                )
 
             os.replace(tmp_clip_path, clip_output_path)
             remember_valid(clip_output_path)
@@ -782,12 +812,13 @@ class VideoEditor:
         if hook_banner_text:
             h_win = actual_hook_dur if actual_hook_dur > 0 else hook_duration
             safe_hook = _escape_drawtext(hook_banner_text.upper())[:42]
+            hook_fs = 64 if len(hook_banner_text) <= 22 else max(36, int(64 * 22 / len(hook_banner_text[:42])))
             if safe_hook:
                 text_ops.append(
                     f"drawtext=text='TEASER':fontcolor=white:fontsize=34:box=1:boxcolor=#e11d48@0.96:boxborderw=14:x=(w-text_w)/2:y=105:enable='between(t,0,{h_win:.2f})'"
                 )
                 text_ops.append(
-                    f"drawtext=text='{safe_hook}':fontcolor=#FFE600:fontsize=64:borderw=4:bordercolor=black:box=1:boxcolor=black@0.88:boxborderw=26:x=(w-text_w)/2:y=185:enable='between(t,0,{h_win:.2f})'"
+                    f"drawtext=text='{safe_hook}':fontcolor=#FFE600:fontsize={hook_fs}:borderw=4:bordercolor=black:box=1:boxcolor=black@0.88:boxborderw=26:x=(w-text_w)/2:y=185:enable='between(t,0,{h_win:.2f})'"
                 )
 
         if headline_text:

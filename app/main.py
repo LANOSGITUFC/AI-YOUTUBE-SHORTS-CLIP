@@ -37,6 +37,7 @@ from app.services.experiments import ChannelExperimentEngine, get_experiment_cat
 from app.services.priority import ranked_channels
 from app.services.pipeline_worker import PipelineWorker
 from app.services.render_guard import RenderBusyError
+from app.services.hook_engine import AutoHookEngine, serialize_hook
 from app.services.auth_youtube import YouTubeAuthManager, get_client_secrets_path
 
 BOOT_ID = str(uuid.uuid4())
@@ -739,8 +740,23 @@ def _serialize_clip(c: ClipSegment, include_words: bool = False) -> Dict[str, An
         "file_size_mb": round(os.path.getsize(c.clip_path) / (1024 * 1024), 2) if is_ready else 0.0,
         "suggested_by": c.suggested_by,
         "media_url": f"/media/clips/{os.path.basename(c.clip_path)}" if is_ready else None,
-        "thumbnail_url": f"/media/thumbnails/{os.path.basename(c.thumbnail_path)}" if has_thumb else None,
+        "thumbnail_url": (
+            f"/media/thumbnails/{os.path.basename(c.thumbnail_path)}?v={int(os.path.getmtime(c.thumbnail_path))}"
+            if has_thumb else None
+        ),
     }
+    try:
+        hook_cfg = (base["editor_config"] or {}).get("auto_hook") or {}
+        base["auto_hook"] = {
+            "title": hook_cfg.get("title"),
+            "overlay_text": hook_cfg.get("overlay_text", ""),
+            "start": hook_cfg.get("start"),
+            "end": hook_cfg.get("end"),
+            "reasons": hook_cfg.get("reasons", []),
+            "generated": bool(hook_cfg.get("generated_at")),
+        }
+    except Exception:
+        base["auto_hook"] = {}
     if include_words:
         base["words"] = _load_clip_words(c)
     return base
@@ -1043,8 +1059,11 @@ def update_clip(clip_id: int, payload: Dict[str, Any], db: Session = Depends(get
             raise HTTPException(status_code=400, detail=f"crop_mode inválido: {cm}")
         clip.crop_mode = cm
 
+    title_changed = False
     if "title" in payload and str(payload["title"]).strip():
-        clip.title = str(payload["title"]).strip()[:240]
+        new_title = str(payload["title"]).strip()[:240]
+        title_changed = new_title != (clip.title or "")
+        clip.title = new_title
     if "hook_text" in payload:
         clip.hook_text = str(payload["hook_text"] or "")[:280]
     if "category" in payload:
@@ -1053,7 +1072,17 @@ def update_clip(clip_id: int, payload: Dict[str, Any], db: Session = Depends(get
         clip.liked = bool(payload["liked"])
     if isinstance(payload.get("editor_config"), dict):
         merged = _parse_editor_config(clip.editor_config_json)
-        merged.update(payload["editor_config"])
+        incoming = dict(payload["editor_config"])
+        incoming.pop("auto_hook", None)  # o gancho automático tem endpoints próprios (/hook)
+        merged.update(incoming)
+        clip.editor_config_json = json.dumps(merged, ensure_ascii=False)
+    if title_changed:
+        # Título editado à mão: o gancho automático não sobrescreve mais
+        merged = _parse_editor_config(clip.editor_config_json)
+        hook_cfg = dict(merged.get("auto_hook") or {})
+        hook_cfg["title"] = clip.title
+        hook_cfg["title_locked"] = True
+        merged["auto_hook"] = hook_cfg
         clip.editor_config_json = json.dumps(merged, ensure_ascii=False)
 
     clip.start_time = round(new_start, 1)
@@ -1095,6 +1124,120 @@ def render_clip_endpoint(
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ---------------------------------------------------------------------------
+# GANCHO AUTOMÁTICO (título + thumbnail + abertura de 2s)
+# ---------------------------------------------------------------------------
+
+def _get_clip_or_404(db: Session, clip_id: int) -> ClipSegment:
+    clip = db.query(ClipSegment).filter(ClipSegment.id == clip_id).first()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clipe não encontrado.")
+    return clip
+
+
+@app.get("/api/clips/{clip_id}/hook")
+def get_clip_hook(clip_id: int, db: Session = Depends(get_db)):
+    clip = _get_clip_or_404(db, clip_id)
+    return {"clip_id": clip.id, "clip_title": clip.title, "is_ready": _is_valid_mp4(clip.clip_path),
+            "media_url": f"/media/clips/{os.path.basename(clip.clip_path)}" if _is_valid_mp4(clip.clip_path) else None,
+            "source_stream_url": f"/api/videos/{clip.video_id}/stream" if (clip.video and clip.video.video_path and os.path.exists(clip.video.video_path)) else None,
+            "clip_start": float(clip.start_time), "clip_end": float(clip.end_time),
+            "hook": serialize_hook(db, clip)}
+
+
+@app.post("/api/clips/{clip_id}/hook/generate")
+def generate_clip_hook(clip_id: int, payload: Optional[Dict[str, Any]] = None, db: Session = Depends(get_db)):
+    """Gera de novo título, texto da capa e abertura de 2s. Se o clipe já foi renderizado, refaz a capa na hora."""
+    clip = _get_clip_or_404(db, clip_id)
+    payload = payload or {}
+    engine = AutoHookEngine(db)
+    try:
+        engine.prepare(clip, regenerate_title=bool(payload.get("regenerate_title", True)),
+                       keep_manual_window=not bool(payload.get("reset_window", True)), unlock=True)
+        if _is_valid_mp4(clip.clip_path):
+            engine.recompose(clip)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Falha ao gerar o gancho: {e}")
+    return {"success": True, "clip_title": clip.title, "needs_render": True, "hook": serialize_hook(db, clip)}
+
+
+@app.put("/api/clips/{clip_id}/hook")
+def update_clip_hook(clip_id: int, payload: Dict[str, Any], db: Session = Depends(get_db)):
+    """
+    Edita o gancho: title, overlay_text, thumb_text (bool), enabled (bool), start (seg. dentro do clipe ou null = automático),
+    thumb: {"candidate": i} | {"time": seg} | {"auto": true}.
+    """
+    clip = _get_clip_or_404(db, clip_id)
+    engine = AutoHookEngine(db)
+    cfg = _parse_editor_config(clip.editor_config_json)
+    hook_cfg = dict(cfg.get("auto_hook") or {})
+    text_changed = False
+    needs_render = False
+    if "title" in payload and str(payload["title"] or "").strip():
+        clip.title = str(payload["title"]).strip()[:240]
+        hook_cfg["title"] = clip.title
+        hook_cfg["title_locked"] = True
+    if "overlay_text" in payload:
+        new_text = str(payload["overlay_text"] or "").strip()[:60]
+        text_changed = new_text != hook_cfg.get("overlay_text", "")
+        hook_cfg["overlay_text"] = new_text
+        hook_cfg["overlay_locked"] = True
+        needs_render = needs_render or text_changed
+    if "thumb_text" in payload:
+        text_changed = text_changed or bool(payload["thumb_text"]) != hook_cfg.get("thumb_text", True)
+        hook_cfg["thumb_text"] = bool(payload["thumb_text"])
+    if "enabled" in payload:
+        cfg["hook_enabled"] = bool(payload["enabled"])
+        needs_render = True
+    cfg["auto_hook"] = hook_cfg
+    clip.editor_config_json = json.dumps(cfg, ensure_ascii=False)
+
+    try:
+        if "start" in payload:
+            st = payload["start"]
+            engine.set_manual_start(clip, None if st is None or st == "" else float(st))
+            needs_render = True
+        thumb = payload.get("thumb")
+        if isinstance(thumb, dict):
+            if thumb.get("candidate") is not None:
+                engine.choose_thumbnail(clip, candidate=int(thumb["candidate"]))
+            elif thumb.get("time") is not None:
+                engine.choose_thumbnail(clip, time=float(thumb["time"]))
+            else:
+                engine.choose_thumbnail(clip)
+        elif text_changed and _is_valid_mp4(clip.clip_path):
+            engine.recompose(clip)
+        db.commit()
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Falha ao salvar o gancho: {e}")
+    return {"success": True, "clip_title": clip.title, "needs_render": needs_render, "hook": serialize_hook(db, clip)}
+
+
+@app.post("/api/clips/{clip_id}/hook/thumbnail")
+async def upload_clip_hook_thumbnail(clip_id: int, file: UploadFile = File(...), db: Session = Depends(get_db)):
+    """Troca a thumbnail por uma imagem própria (JPG/PNG/WebP até 8 MB). O texto do gancho é aplicado por cima."""
+    clip = _get_clip_or_404(db, clip_id)
+    data = await file.read()
+    if not data or len(data) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Imagem vazia ou maior que 8 MB.")
+    if not (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")):
+        raise HTTPException(status_code=400, detail="Formato não suportado. Envie JPG, PNG ou WebP.")
+    engine = AutoHookEngine(db)
+    try:
+        engine.choose_thumbnail(clip, upload_bytes=data)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Falha ao aplicar a imagem: {e}")
+    return {"success": True, "hook": serialize_hook(db, clip)}
 
 
 @app.get("/api/clips/{clip_id}/frame")

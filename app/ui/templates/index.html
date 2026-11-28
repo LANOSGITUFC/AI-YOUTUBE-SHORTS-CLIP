@@ -804,20 +804,85 @@
 
   <!-- MODAL: EDITAR CLIPE (OPUSCLIP CONTROLS) -->
   <div class="modal-backdrop" id="editClipModal">
-    <div class="modal-card" style="max-width:640px;">
+    <div class="modal-card modal-card-wide">
       <div class="modal-head">
         <h3 id="editClipModalTitle">Editar clipe</h3>
         <button class="btn btn-ghost btn-sm" onclick="closeModal('editClipModal')">Fechar</button>
       </div>
       <div class="modal-body" style="max-height:76vh; overflow-y:auto;">
         <input type="hidden" id="editClipId">
-        <div class="field">
-          <label for="editClipTitle">Título do Short</label>
-          <input id="editClipTitle" type="text" class="input">
-        </div>
+        <section class="hook-panel" id="hookPanel" aria-label="Gancho automático">
+          <div class="hook-panel-head">
+            <div>
+              <strong>Gancho automático</strong>
+              <span class="hook-sub" id="hookReasons">Título, capa e abertura de 2s gerados sozinhos</span>
+            </div>
+            <button type="button" class="btn btn-sm" id="btnHookRegenerate" onclick="hookRegenerate()">↻ Gerar de novo</button>
+          </div>
+          <div class="hook-grid">
+            <div class="hook-preview">
+              <div class="hook-tabs" role="tablist">
+                <button type="button" class="hook-tab active" id="hookTabThumb" onclick="hookPreviewTab('thumb')">Capa</button>
+                <button type="button" class="hook-tab" id="hookTabOpen" onclick="hookPreviewTab('open')">Abertura 2s</button>
+              </div>
+              <div class="hook-frame" id="hookFrame">
+                <img id="hookThumbImg" alt="Prévia da thumbnail" hidden>
+                <div class="hook-thumb-fallback" id="hookThumbFallback">
+                  <span class="hook-overlay-preview" id="hookOverlayPreview"></span>
+                </div>
+                <video id="hookOpenVideo" muted playsinline preload="metadata" hidden></video>
+              </div>
+              <span class="hook-frame-note" id="hookFrameNote"></span>
+            </div>
+            <div class="hook-fields">
+              <div class="field">
+                <label for="editClipTitle">Título do Short</label>
+                <div class="hook-inline">
+                  <input id="editClipTitle" type="text" class="input">
+                  <button type="button" class="btn btn-sm" onclick="hookUseSuggestedTitle()" title="Usar o título sugerido pelo gancho">Sugerido</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="hookOverlayText">Texto da capa e da abertura</label>
+                <div class="hook-inline">
+                  <input id="hookOverlayText" type="text" class="input" maxlength="60" placeholder="Ex: ELE NÃO ESPERAVA ISSO" oninput="hookOverlayLive()">
+                  <button type="button" class="btn btn-sm" onclick="hookApplyText()">Aplicar</button>
+                </div>
+              </div>
+              <div class="hook-switches">
+                <label class="switch-row">
+                  <span>Abertura de 2s com o melhor trecho</span>
+                  <input id="editClipHookEnabled" type="checkbox">
+                </label>
+                <label class="switch-row">
+                  <span>Texto na capa</span>
+                  <input id="hookThumbText" type="checkbox" checked onchange="hookApplyText()">
+                </label>
+              </div>
+              <div class="field">
+                <label for="hookStart">Início da abertura (segundo dentro do clipe)</label>
+                <div class="hook-inline">
+                  <input id="hookStart" type="number" step="0.1" min="0" class="input input-mono">
+                  <button type="button" class="btn btn-sm" onclick="hookResetStart()">Automático</button>
+                </div>
+              </div>
+              <div class="field">
+                <label>Trocar a thumbnail</label>
+                <div class="hook-cands" id="hookCands"></div>
+                <div class="hook-inline hook-upload-row">
+                  <label class="btn btn-sm hook-upload-btn">
+                    Enviar imagem
+                    <input type="file" accept="image/jpeg,image/png,image/webp" onchange="hookUploadThumb(this)" hidden>
+                  </label>
+                  <button type="button" class="btn btn-sm" onclick="hookChooseAuto()">Melhor automática</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
         <div class="form-grid-2">
           <div class="field">
-            <label for="editClipHook">Frase de gancho (primeiros 3s)</label>
+            <label for="editClipHook">Frase de gancho (descrição curta)</label>
             <input id="editClipHook" type="text" class="input">
           </div>
           <div class="field">
@@ -893,10 +958,6 @@
           </label>
         </div>
         <div class="form-grid-3">
-          <label class="switch-row">
-            <span>Gancho 4s (Teaser + Clipe)</span>
-            <input id="editClipHookEnabled" type="checkbox">
-          </label>
           <label class="switch-row">
             <span>Auto-detectar Cam</span>
             <input id="editClipAutoDetectCam" type="checkbox">
