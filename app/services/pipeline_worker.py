@@ -99,6 +99,7 @@ class PipelineWorker:
                 clips = analyzer.analyze_video(video.id, max_clips=7, min_clips=3)
                 self._log("success", f"{len(clips)} cortes inéditos identificados em {video.id}", stage="analyzing", progress=75)
                 self._pretranscribe_clips(db, clips)
+                self._prepare_hooks(db, clips)
 
                 rendered_ids: List[int] = []
                 if auto_render_first and clips:
@@ -145,6 +146,28 @@ class PipelineWorker:
                 logger.warning("Transcrição automática do clipe #%s falhou: %s", getattr(clip, "id", "?"), exc)
         if done:
             self._log("info", f"Legendas transcritas automaticamente para {done} corte(s).", stage="transcribing")
+
+    def _prepare_hooks(self, db, clips) -> None:
+        """Gancho automático assim que os cortes nascem: título, texto da capa e abertura de 2s já aparecem no painel."""
+        try:
+            from app.services.hook_engine import AutoHookEngine, auto_hook_default_enabled
+        except Exception:
+            return
+        if not clips or not auto_hook_default_enabled(db):
+            return
+        engine = AutoHookEngine(db)
+        done = 0
+        for clip in clips:
+            try:
+                if engine.needs_refresh(clip):
+                    engine.prepare(clip)
+                    db.commit()
+                    done += 1
+            except Exception as exc:
+                db.rollback()
+                logger.warning("Gancho automático do clipe #%s falhou: %s", getattr(clip, "id", "?"), exc)
+        if done:
+            self._log("info", f"Gancho automático (título + abertura de 2s) pronto para {done} corte(s).", stage="analyzing")
 
     def run_one_cycle(self) -> Dict[str, Any]:
         """Executa um ciclo completo de ponta a ponta sem sobrepor execuções simultâneas."""
@@ -282,6 +305,7 @@ class PipelineWorker:
                             results["clips_generated"] += len(clips)
                             self._log("success", f"{len(clips)} cortes criados para {pending_video.title[:45]}", stage="analyzing", progress=74)
                             self._pretranscribe_clips(db, clips)
+                            self._prepare_hooks(db, clips)
                     except Exception as e:
                         self._log("error", f"Erro no vídeo {pending_video.id}: {e}")
                         logger.debug(traceback.format_exc())

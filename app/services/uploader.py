@@ -292,6 +292,16 @@ class YouTubeUploader:
             response = request.execute()
 
             video_id = response.get("id")
+            # Thumbnail do gancho automático (best-effort: o YouTube só aceita em canais verificados)
+            thumb_path = post.clip.thumbnail_path if post.clip else None
+            if video_id and thumb_path and os.path.exists(thumb_path) and os.path.getsize(thumb_path) < 2 * 1024 * 1024:
+                try:
+                    youtube.thumbnails().set(
+                        videoId=video_id,
+                        media_body=MediaFileUpload(thumb_path, mimetype="image/jpeg"),
+                    ).execute()
+                except Exception as thumb_exc:
+                    logger.warning("Thumbnail não enviada para %s (canal pode não ser verificado): %s", video_id, thumb_exc)
             post.youtube_video_id = video_id
             post.youtube_url = f"https://youtube.com/shorts/{video_id}"
             post.status = "scheduled_on_youtube"

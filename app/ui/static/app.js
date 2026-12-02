@@ -404,6 +404,7 @@ function renderClipsGrid() {
             <span class="spec-chip">${(c.editor_config && c.editor_config.layout && c.editor_config.layout.enabled) ? esc(c.editor_config.layout.name || 'Layout personalizado') : esc(CROP_LABELS[c.crop_mode] || c.crop_mode)}</span>
             ${c.is_ready ? `<span class="spec-chip">${esc(c.file_size_mb)} MB</span>` : ''}
             <span class="spec-chip">${esc(c.suggested_by)}</span>
+            ${(c.auto_hook && c.auto_hook.generated && c.editor_config && c.editor_config.hook_enabled !== false) ? `<span class="spec-chip" title="${esc((c.auto_hook.reasons || []).join(' · '))}">Gancho 2s @ ${Number(c.auto_hook.start || 0).toFixed(1)}s</span>` : ''}
           </div>
         </div>
         <div class="clip-actions">
@@ -513,7 +514,6 @@ async function openEditClipModal(clipId) {
   document.getElementById('editClipProgressBar').checked = Boolean(ed.progress_bar);
   document.getElementById('editClipRemoveSilences').checked = Boolean(ed.remove_silences);
   document.getElementById('editClipAutoColor').checked = Boolean(ed.auto_color && ed.auto_color.enabled);
-  if (document.getElementById('editClipHookEnabled')) document.getElementById('editClipHookEnabled').checked = Boolean(ed.hook_enabled);
   if (document.getElementById('editClipAutoDetectCam')) document.getElementById('editClipAutoDetectCam').checked = Boolean(ed.auto_detect_cam);
   if (document.getElementById('editClipBgmDucking')) document.getElementById('editClipBgmDucking').checked = ed.bgm_ducking !== false;
   if (document.getElementById('editClipBgmVolume')) document.getElementById('editClipBgmVolume').value = ed.bgm_volume ?? 0.18;
@@ -533,6 +533,214 @@ async function openEditClipModal(clipId) {
   setText('editClipEmojisStatus', '');
 
   openModal('editClipModal');
+  loadHookPanel(clip.id);
+}
+
+/* ---------------------------------------------------------------------------
+   GANCHO AUTOMÁTICO: prévia da capa e da abertura de 2s, texto, início e troca de thumbnail
+--------------------------------------------------------------------------- */
+let hookState = null;
+let hookPreviewMode = 'thumb';
+
+async function loadHookPanel(clipId) {
+  hookState = null;
+  setText('hookReasons', 'Carregando gancho...');
+  try {
+    const res = await fetch(`/api/clips/${clipId}/hook`);
+    if (!res.ok) throw new Error('hook');
+    renderHookPanel(await res.json());
+  } catch (e) {
+    setText('hookReasons', 'Não consegui carregar o gancho deste clipe.');
+  }
+}
+
+function renderHookPanel(data) {
+  const prevOverlay = hookState ? hookState.hook.overlay_text : null;
+  hookState = data;
+  const h = data.hook || {};
+  const reasons = (h.reasons || []).join(' · ');
+  const kind = h.moment_kind ? ` · momento de ${({ audio: 'áudio', speech: 'fala', visual: 'visual', mixed: 'vários sinais' })[h.moment_kind] || h.moment_kind}` : '';
+  setText('hookReasons', h.generated
+    ? `Abertura em ${Number(h.start || 0).toFixed(1)}s${reasons ? ': ' + reasons : ''}${kind}`
+    : 'Ainda não gerado. Clique em "Gerar de novo" ou renderize o clipe.');
+  document.getElementById('editClipHookEnabled').checked = Boolean(h.enabled);
+  document.getElementById('hookThumbText').checked = h.thumb_text !== false;
+  const ov = document.getElementById('hookOverlayText');
+  if (prevOverlay === null || ov.value === prevOverlay || !ov.value) ov.value = h.overlay_text || '';
+  const st = document.getElementById('hookStart');
+  st.value = h.start != null ? Number(h.start).toFixed(1) : '';
+  st.max = Math.max(0, (data.clip_end - data.clip_start) - (h.duration || 2)).toFixed(1);
+  st.dataset.orig = st.value;
+
+  const cands = document.getElementById('hookCands');
+  const choice = h.thumb_choice || {};
+  if (h.candidates && h.candidates.length) {
+    cands.innerHTML = h.candidates.map((c) => {
+      const active = (choice.mode === 'time' || choice.mode === 'auto') && Math.abs((choice.time ?? -99) - c.time) < 0.05;
+      return `<button type="button" class="hook-cand ${active ? 'active' : ''}" onclick="hookChooseCandidate(${c.index})" title="Quadro em ${Number(c.time).toFixed(1)}s">
+        <img src="${esc(c.url)}" alt="Opção ${c.index + 1}" loading="lazy"><span>${Number(c.time).toFixed(1)}s</span></button>`;
+    }).join('') + (h.has_upload ? `<span class="hook-cand-note">${choice.mode === 'upload' ? 'Usando sua imagem' : ''}</span>` : '');
+  } else {
+    cands.innerHTML = '<span class="hook-cand-note">As opções de quadro aparecem depois do primeiro render. Você já pode enviar uma imagem.</span>';
+  }
+  hookPreviewTab(hookPreviewMode);
+}
+
+function hookOverlayLive() {
+  const txt = document.getElementById('hookOverlayText').value.trim();
+  const el = document.getElementById('hookOverlayPreview');
+  if (el) el.textContent = txt;
+}
+
+function hookPreviewTab(mode) {
+  hookPreviewMode = mode;
+  document.getElementById('hookTabThumb').classList.toggle('active', mode === 'thumb');
+  document.getElementById('hookTabOpen').classList.toggle('active', mode === 'open');
+  const img = document.getElementById('hookThumbImg');
+  const fb = document.getElementById('hookThumbFallback');
+  const vid = document.getElementById('hookOpenVideo');
+  const note = document.getElementById('hookFrameNote');
+  if (!hookState) return;
+  const h = hookState.hook || {};
+  vid.pause();
+  vid.ontimeupdate = null;
+  if (mode === 'thumb') {
+    vid.hidden = true;
+    if (h.thumbnail_url) {
+      img.src = h.thumbnail_url;
+      img.hidden = false;
+      fb.hidden = true;
+      note.textContent = 'Capa final (1080×1920)';
+    } else {
+      img.hidden = true;
+      fb.hidden = false;
+      const t = hookState.clip_start + (h.start != null ? Number(h.start) + 0.6 : 2);
+      fb.style.backgroundImage = `url('/api/clips/${hookState.clip_id}/frame?t=${t.toFixed(2)}')`;
+      hookOverlayLive();
+      note.textContent = 'Prévia aproximada. A capa final sai no render.';
+    }
+    return;
+  }
+  img.hidden = true;
+  fb.hidden = true;
+  vid.hidden = false;
+  let from = 0; let to = h.duration || 2; let src = null;
+  if (hookState.is_ready && hookState.media_url) {
+    src = hookState.media_url;
+    note.textContent = h.enabled ? 'Abertura do vídeo renderizado' : 'Abertura desligada: início do vídeo';
+  } else if (hookState.source_stream_url && h.start != null) {
+    src = hookState.source_stream_url;
+    from = hookState.clip_start + Number(h.start);
+    to = from + (h.duration || 2);
+    note.textContent = 'Trecho escolhido no vídeo original (ainda sem render)';
+  }
+  if (!src) {
+    vid.hidden = true;
+    note.textContent = 'Sem vídeo disponível para prévia.';
+    return;
+  }
+  if (!vid.src.endsWith(src)) vid.src = src;
+  const loop = () => { if (vid.currentTime >= to || vid.currentTime < from - 0.3) vid.currentTime = from; };
+  vid.ontimeupdate = loop;
+  const start = () => { vid.currentTime = from; vid.play().catch(() => {}); };
+  if (vid.readyState >= 1) start(); else vid.onloadedmetadata = start;
+}
+
+async function hookPut(body, okMsg) {
+  if (!hookState) return null;
+  try {
+    const res = await fetch(`/api/clips/${hookState.clip_id}/hook`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.detail || 'Erro ao salvar o gancho.', 'error'); return null; }
+    hookState.hook = data.hook;
+    renderHookPanel(hookState);
+    if (okMsg) showToast(okMsg, 'success');
+    return data;
+  } catch (e) {
+    showToast('Erro de rede ao salvar o gancho.', 'error');
+    return null;
+  }
+}
+
+async function hookRegenerate() {
+  if (!hookState) return;
+  const btn = document.getElementById('btnHookRegenerate');
+  if (btn) { btn.disabled = true; btn.textContent = 'Gerando...'; }
+  try {
+    const res = await fetch(`/api/clips/${hookState.clip_id}/hook/generate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ regenerate_title: true, reset_window: true }),
+    });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.detail || 'Erro ao gerar o gancho.', 'error'); return; }
+    document.getElementById('hookOverlayText').value = data.hook.overlay_text || '';
+    if (data.clip_title) document.getElementById('editClipTitle').value = data.clip_title;
+    hookState.hook = data.hook;
+    renderHookPanel(hookState);
+    showToast('Gancho gerado. Renderize para aplicar a nova abertura.', 'success');
+    loadClips();
+  } catch (e) {
+    showToast('Erro de rede ao gerar o gancho.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '↻ Gerar de novo'; }
+  }
+}
+
+function hookUseSuggestedTitle() {
+  if (hookState && hookState.hook && hookState.hook.title) {
+    document.getElementById('editClipTitle').value = hookState.hook.title;
+  }
+}
+
+function hookApplyText() {
+  return hookPut({
+    overlay_text: document.getElementById('hookOverlayText').value.trim(),
+    thumb_text: document.getElementById('hookThumbText').checked,
+  }, hookState && hookState.is_ready ? 'Capa atualizada.' : 'Texto salvo. Ele entra na capa e na abertura no próximo render.');
+}
+
+function hookChooseCandidate(idx) {
+  return hookPut({ thumb: { candidate: idx } }, 'Thumbnail trocada.');
+}
+
+function hookChooseAuto() {
+  return hookPut({ thumb: { auto: true } }, 'Voltou para a melhor thumbnail automática.');
+}
+
+function hookResetStart() {
+  return hookPut({ start: null }, 'Abertura voltou para o trecho automático. Renderize para aplicar.');
+}
+
+async function hookUploadThumb(input) {
+  if (!hookState || !input.files || !input.files[0]) return;
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  try {
+    const res = await fetch(`/api/clips/${hookState.clip_id}/hook/thumbnail`, { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!res.ok) { showToast(data.detail || 'Erro ao enviar a imagem.', 'error'); return; }
+    hookState.hook = data.hook;
+    renderHookPanel(hookState);
+    showToast('Imagem aplicada como thumbnail.', 'success');
+  } catch (e) {
+    showToast('Erro de rede ao enviar a imagem.', 'error');
+  } finally {
+    input.value = '';
+  }
+}
+
+async function saveHookPanelEdits() {
+  if (!hookState) return;
+  const h = hookState.hook || {};
+  const body = {};
+  const ov = document.getElementById('hookOverlayText').value.trim();
+  if (ov !== (h.overlay_text || '')) body.overlay_text = ov;
+  const tt = document.getElementById('hookThumbText').checked;
+  if (tt !== (h.thumb_text !== false)) body.thumb_text = tt;
+  const st = document.getElementById('hookStart');
+  if (st.value !== st.dataset.orig) body.start = st.value === '' ? null : parseFloat(st.value);
+  if (Object.keys(body).length) await hookPut(body);
 }
 
 async function generateSeoForEditClip() {
@@ -581,6 +789,7 @@ async function generateAiEmojisForEditClip() {
 
 async function saveClipEdits(renderAfter) {
   const clipId = Number(document.getElementById('editClipId').value);
+  await saveHookPanelEdits();
   const bkVal = document.getElementById('editClipBrandKit')?.value || '';
   const autoColorOn = Boolean(document.getElementById('editClipAutoColor')?.checked);
   const payload = {
@@ -599,6 +808,7 @@ async function saveClipEdits(renderAfter) {
       remove_silences: Boolean(document.getElementById('editClipRemoveSilences')?.checked),
       auto_color: autoColorOn ? { enabled: true, sharpen: 0.5, denoise: 0.3, deblock: true, glow: false } : { enabled: false },
       hook_enabled: Boolean(document.getElementById('editClipHookEnabled')?.checked),
+      hook_duration: null,
       auto_detect_cam: Boolean(document.getElementById('editClipAutoDetectCam')?.checked),
       bgm_file: document.getElementById('editClipBgmFile')?.value || '',
       bgm_volume: parseFloat(document.getElementById('editClipBgmVolume')?.value || '0.18') || 0.18,
