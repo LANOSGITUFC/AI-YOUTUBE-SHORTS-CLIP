@@ -38,3 +38,7 @@ yarn-error.log*
 # OS
 .DS_Store
 Thumbs.db
+
+# Trilhas livres geradas localmente pela Biblioteca de Templates
+data/bgm/livre_*
+data/sfx/livre_*

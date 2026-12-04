@@ -139,6 +139,23 @@ class BrandKit(Base):
     created_at = Column(DateTime, default=get_utc_now)
 
 
+class ClipTemplate(Base):
+    """
+    Biblioteca de templates reutilizáveis criados pelo usuário.
+    kind: layout | caption | effects | audio | combo
+    config_json: seções {layout, caption, effects, audio} (ver app/services/template_library.py)
+    """
+    __tablename__ = "clip_templates"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), nullable=False)
+    kind = Column(String(20), default="combo", nullable=False, index=True)
+    description = Column(String(300), default="")
+    config_json = Column(Text, nullable=False, default="{}")
+    times_applied = Column(Integer, default=0)
+    created_at = Column(DateTime, default=get_utc_now)
+
+
 class DestinationChannel(Base):
     __tablename__ = "destination_channels"
 
