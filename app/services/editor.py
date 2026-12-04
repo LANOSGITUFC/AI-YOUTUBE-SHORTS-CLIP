@@ -24,6 +24,13 @@ from app.services.subtitles import SubtitleEngine, DEFAULT_SUBTITLE_STYLE
 from app.services.transcriber import resolve_clip_words
 from app.services.facecam_detector import FacecamDetector
 from app.services.layout_engine import normalize_layout, build_custom_layout_filter, caption_style_overrides
+from app.services.reframe_engine import (
+    SmartReframer,
+    build_reframe_filter,
+    normalize_params as normalize_reframe_params,
+    remap_keyframes_to_kept,
+    track_matches as reframe_track_matches,
+)
 from app.services.effects import VideoEffectsEngine
 from app.services.render_guard import clip_render_lock, validate_mp4, remember_valid, RenderBusyError  # noqa: F401
 
@@ -208,6 +215,37 @@ class VideoEditor:
         except Exception as exc:
             logger.warning("Não consegui marcar clipe #%s como falho: %s", clip_id, exc)
 
+    def _get_reframe_track(
+        self,
+        clip: ClipSegment,
+        video_path: str,
+        start_sec: float,
+        end_sec: float,
+        ed_cfg: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Trajetória do reframe: reaproveita a da prévia do painel quando ainda vale para
+        este trecho/parâmetros; senão analisa agora e guarda no editor_config do clipe."""
+        reframe_cfg = ed_cfg.get("reframe") if isinstance(ed_cfg.get("reframe"), dict) else {}
+        params = normalize_reframe_params(reframe_cfg)
+        cached = reframe_cfg.get("track")
+        if reframe_track_matches(cached, start_sec, end_sec, params):
+            return cached
+        try:
+            track = SmartReframer(self.facecam_detector).analyze(video_path, start_sec, end_sec, params)
+        except Exception as exc:
+            logger.warning("Reframe: análise falhou no clipe #%s (%s); usando janela central.", clip.id, exc)
+            return {"keyframes": [[0.0, 0.5, 0.5]], "params": params}
+        try:
+            fresh_cfg = self._load_clip_editor_config(clip)
+            rf = fresh_cfg.get("reframe") if isinstance(fresh_cfg.get("reframe"), dict) else {}
+            rf.update(params)
+            rf["track"] = track
+            fresh_cfg["reframe"] = rf
+            clip.editor_config_json = json.dumps(fresh_cfg, ensure_ascii=False)
+        except Exception:
+            pass
+        return track
+
     def _render_clip_locked(
         self,
         clip_id: int,
@@ -273,6 +311,15 @@ class VideoEditor:
         # Layout personalizado do editor visual (câmera/gameplay/legenda arrastáveis)
         raw_layout = ed_cfg.get("layout") or ed_cfg.get("customLayout")
         custom_layout = normalize_layout(raw_layout)
+
+        # Reframe inteligente (janela 9:16 que segue rosto/ação): modo alternativo ao layout manual.
+        reframe_cfg = ed_cfg.get("reframe") if isinstance(ed_cfg.get("reframe"), dict) else {}
+        use_reframe = bool(reframe_cfg.get("enabled")) or (
+            (clip.crop_mode or "") == "reframe" and not custom_layout and reframe_cfg.get("enabled") is not False
+        )
+        if use_reframe:
+            custom_layout = None
+
         if custom_layout:
             preset.pop("position_y", None)
             preset.update(caption_style_overrides(custom_layout))
@@ -427,6 +474,12 @@ class VideoEditor:
                     pass
             framing = dict(framing)
             framing["layout"] = custom_layout
+        if use_reframe:
+            crop_mode = "reframe"
+            framing = dict(framing)
+            framing["reframe_track"] = self._get_reframe_track(clip, video.video_path, start_sec, end_sec, ed_cfg)
+        elif crop_mode == "reframe":
+            crop_mode = "face_tracking"
         facecam_box = None
         if crop_mode == "split_screen" and not framing.get("camX"):
             try:
@@ -505,7 +558,9 @@ class VideoEditor:
             # Fallback 2: layout puro 9:16
             if res.returncode != 0 or not self._is_valid_mp4(tmp_clip_path):
                 logger.warning("Fallback 1 falhou para clipe #%s (tentando layout puro 9:16): %s", clip_id, (res.stderr or "")[-500:])
-                pure_f = self._build_base_layout_filter(crop_mode, facecam_box, framing)
+                # no reframe, o último recurso usa a janela parada na posição mediana da trajetória
+                pure_framing = dict(framing, reframe_static=True) if crop_mode == "reframe" else framing
+                pure_f = self._build_base_layout_filter(crop_mode, facecam_box, pure_framing)
                 fb2 = self._build_ffmpeg_command(
                     input_path=video.video_path,
                     start_time=start_sec,
@@ -666,7 +721,12 @@ class VideoEditor:
             v_src = "[vcut]"
             a_out = "[acut]"
 
-        # Base 9:16 layout
+        # Base 9:16 layout (no reframe com jump-cut, a trajetória é levada para a nova linha do tempo)
+        if crop_mode == "reframe" and kept_intervals and has_audio and isinstance(framing.get("reframe_track"), dict):
+            framing = dict(framing)
+            framing["reframe_keyframes"] = remap_keyframes_to_kept(
+                framing["reframe_track"].get("keyframes") or [], kept_intervals
+            )
         base_chain = self._build_base_layout_filter(crop_mode, facecam_box, framing, input_label=v_src, output_label="[vbase]")
         parts.append(base_chain)
         cur_v = "[vbase]"
@@ -981,6 +1041,14 @@ class VideoEditor:
         output_label: str = "[v]",
     ) -> str:
         fr = framing or {}
+        if crop_mode == "reframe" and isinstance(fr.get("reframe_track"), dict):
+            return build_reframe_filter(
+                fr["reframe_track"],
+                input_label=input_label,
+                output_label=output_label,
+                keyframes=fr.get("reframe_keyframes"),
+                static=bool(fr.get("reframe_static")),
+            )
         if crop_mode == "custom":
             return build_custom_layout_filter(fr.get("layout") or {}, input_label=input_label, output_label=output_label)
 
