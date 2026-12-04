@@ -464,4 +464,13 @@ class PipelineWorker:
                 self.run_one_cycle()
             except Exception as e:
                 self._log("error", f"Erro no ciclo do worker: {e}", stage="error", progress=0)
+            try:
+                # Métricas pós-publicação: coleta a cada 6h e realimenta pesos se o usuário ativou
+                from app.services.metrics_dashboard import MetricsDashboardService
+                with SessionLocal() as mdb:
+                    res = MetricsDashboardService(mdb).maybe_periodic_sync()
+                if res:
+                    self._log("info", res.get("message", "Métricas atualizadas."))
+            except Exception as e:
+                self._log("error", f"Erro ao coletar métricas pós-publicação: {e}")
             time.sleep(interval_seconds)

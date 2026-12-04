@@ -63,6 +63,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+from app.metrics_routes import router as metrics_router  # noqa: E402
+app.include_router(metrics_router)
+
 os.makedirs("./data/clips", exist_ok=True)
 os.makedirs("./data/thumbnails", exist_ok=True)
 os.makedirs("./app/ui/static", exist_ok=True)
@@ -3035,6 +3038,8 @@ def serve_dashboard():
             .replace('href="/static/layout_editor.css"', f'href="/static/layout_editor.css?v={ver}"')
             .replace('src="/static/app.js"', f'src="/static/app.js?v={ver}"')
             .replace('src="/static/layout_editor.js"', f'src="/static/layout_editor.js?v={ver}"')
+            .replace('href="/static/metrics.css"', f'href="/static/metrics.css?v={ver}"')
+            .replace('src="/static/metrics.js"', f'src="/static/metrics.js?v={ver}"')
         )
         return HTMLResponse(content=html, headers={"Cache-Control": "no-store, must-revalidate"})
     return HTMLResponse("<h1>AI YouTube Shorts Clip Engine is Online</h1>")

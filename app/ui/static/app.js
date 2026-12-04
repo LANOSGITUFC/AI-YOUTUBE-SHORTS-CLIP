@@ -6,6 +6,7 @@ const VIEW_TITLES = {
   queue: 'Fila & Esteira',
   calendar: 'Agenda Semanal (4/dia × 7 dias)',
   experiments: 'Laboratório 7 Dias — Testes A/B por Canal',
+  metrics: 'Métricas pós-publicação',
   analytics: 'Analytics Real, BGM & Google Drive',
   aichat: 'Chat com as IAs & Estúdio de Compilados',
   timeline: 'Inspetor de Deduplicação & Linha do Tempo',
@@ -110,6 +111,7 @@ function refreshCurrentView() {
   else if (currentView === 'queue') loadVideosTable();
   else if (currentView === 'calendar') loadCalendar();
   else if (currentView === 'experiments') loadExperimentsView();
+  else if (currentView === 'metrics') { if (typeof loadMetricsView === 'function') loadMetricsView(); }
   else if (currentView === 'analytics') loadAnalyticsAndStorageView();
   else if (currentView === 'aichat') loadAiChatView();
   else if (currentView === 'timeline') loadVideosForTimeline();
