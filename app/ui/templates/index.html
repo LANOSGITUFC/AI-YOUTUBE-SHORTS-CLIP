@@ -111,6 +111,14 @@
           <span class="nav-count" id="navCountDest">0</span>
         </button>
 
+        <button class="nav-item" data-view="platforms" onclick="switchView('platforms')">
+          <span class="nav-item-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
+            TikTok & Instagram
+          </span>
+          <span class="nav-count" id="navCountPlatforms">0</span>
+        </button>
+
         <div class="nav-group-label">Sistema</div>
         <button class="nav-item" data-view="settings" onclick="switchView('settings')">
           <span class="nav-item-left">
@@ -859,6 +867,102 @@
           <div id="destinationsList" class="cards-grid-2"></div>
         </section>
 
+        <!-- VIEW 7B: TIKTOK & INSTAGRAM (EXPORTAÇÃO MULTI-PLATAFORMA) -->
+        <section id="view-platforms" class="view-panel">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">TikTok & Instagram Reels</h2>
+              <p class="section-desc">Cada clipe agendado pode sair também no TikTok e no Instagram, no mesmo horário do YouTube. Escolha os destinos clicando no clipe na Agenda.</p>
+            </div>
+            <div class="plat-connect-actions">
+              <button class="btn btn-primary btn-sm" onclick="connectPlatform('tiktok')">+ Conectar TikTok</button>
+              <button class="btn btn-primary btn-sm" onclick="connectPlatform('instagram')">+ Conectar Instagram</button>
+            </div>
+          </div>
+
+          <div id="platformAccountsList" class="cards-grid-2 plat-accounts"></div>
+
+          <div class="panel plat-paste">
+            <div class="plat-paste-head">
+              <strong>Terminou de autorizar e a página não abriu?</strong>
+              <span class="section-desc">Normal com o Instagram em <code>https://localhost</code>. Copie a URL inteira da barra de endereço e cole aqui.</span>
+            </div>
+            <div class="plat-paste-row">
+              <input id="platformPasteUrl" class="input input-mono" placeholder="https://localhost:8000/api/auth/instagram/callback/?code=...&state=..." autocomplete="off">
+              <button class="btn btn-sm" onclick="completePlatformLogin()">Concluir conexão</button>
+            </div>
+          </div>
+
+          <div class="plat-config-grid">
+            <div class="panel plat-config">
+              <div class="plat-config-head">
+                <h3>TikTok</h3>
+                <span id="tiktokConfigBadge" class="badge">Sem chaves</span>
+              </div>
+              <details class="plat-guide">
+                <summary>Como conseguir as chaves sem ser empresa</summary>
+                <ol>
+                  <li>Entre em <a href="https://developers.tiktok.com/" target="_blank" rel="noopener">developers.tiktok.com</a> com sua conta TikTok e crie um app como <strong>desenvolvedor individual</strong>.</li>
+                  <li>Adicione os produtos <strong>Login Kit</strong> (plataforma <strong>Desktop</strong>) e <strong>Content Posting API</strong>.</li>
+                  <li>Em Login Kit, cadastre a Redirect URI exatamente como aparece abaixo.</li>
+                  <li>Copie Client key e Client secret para os campos abaixo e salve.</li>
+                </ol>
+                <p><strong>Rascunho no app</strong> funciona sem auditoria: o vídeo chega nas notificações do TikTok e você publica com um toque. <strong>Publicação direta</strong> sai sozinha, mas até o TikTok aprovar o app os vídeos ficam privados (só você vê).</p>
+              </details>
+              <div class="field"><label for="cfgTiktokKey">Client key</label><input id="cfgTiktokKey" class="input input-mono" autocomplete="off"></div>
+              <div class="field"><label for="cfgTiktokSecret">Client secret</label><input id="cfgTiktokSecret" type="password" class="input input-mono" autocomplete="new-password" placeholder="(deixe vazio para manter)"></div>
+              <div class="field"><label for="cfgTiktokRedirect">Redirect URI</label><input id="cfgTiktokRedirect" class="input input-mono" placeholder="http://localhost:8000/api/auth/tiktok/callback/"></div>
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="cfgTiktokMode">Modo de envio</label>
+                  <select id="cfgTiktokMode" class="select">
+                    <option value="inbox">Rascunho no app (recomendado)</option>
+                    <option value="direct">Publicação direta</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cfgTiktokPrivacy">Privacidade (direta)</label>
+                  <select id="cfgTiktokPrivacy" class="select">
+                    <option value="PUBLIC_TO_EVERYONE">Público</option>
+                    <option value="FOLLOWER_OF_CREATOR">Seguidores</option>
+                    <option value="MUTUAL_FOLLOW_FRIENDS">Amigos</option>
+                    <option value="SELF_ONLY">Só eu</option>
+                  </select>
+                </div>
+              </div>
+              <p class="weights-note">Mudou o modo de envio? Reconecte a conta TikTok, porque cada modo pede uma permissão diferente.</p>
+            </div>
+
+            <div class="panel plat-config">
+              <div class="plat-config-head">
+                <h3>Instagram Reels</h3>
+                <span id="instagramConfigBadge" class="badge">Sem chaves</span>
+              </div>
+              <details class="plat-guide">
+                <summary>Como conseguir as chaves sem ser empresa</summary>
+                <ol>
+                  <li>No app do Instagram, mude a conta para <strong>profissional (Criador)</strong>: é grátis e reversível.</li>
+                  <li>Em <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener">developers.facebook.com</a>, crie um app (tipo Empresa/Business é só o nome do tipo, não exige CNPJ) e adicione o produto <strong>Instagram → API com login do Instagram</strong>.</li>
+                  <li>Em Funções do app, adicione sua conta do Instagram como <strong>testadora</strong> e aceite o convite no Instagram. Em modo de desenvolvimento o app já publica na sua própria conta, sem revisão da Meta.</li>
+                  <li>Cadastre a Redirect URI abaixo em "Configurar login comercial do Instagram" e copie o Instagram App ID e o App Secret.</li>
+                </ol>
+                <p>A Meta só aceita endereço <code>https</code>. Sem túnel, use <code>https://localhost:8000/...</code>: depois de autorizar a página dá erro, e é só colar a URL no campo "Concluir conexão" acima.</p>
+              </details>
+              <div class="field"><label for="cfgIgAppId">Instagram App ID</label><input id="cfgIgAppId" class="input input-mono" autocomplete="off"></div>
+              <div class="field"><label for="cfgIgSecret">Instagram App Secret</label><input id="cfgIgSecret" type="password" class="input input-mono" autocomplete="new-password" placeholder="(deixe vazio para manter)"></div>
+              <div class="field"><label for="cfgIgRedirect">Redirect URI</label><input id="cfgIgRedirect" class="input input-mono" placeholder="https://localhost:8000/api/auth/instagram/callback/"></div>
+              <div class="field">
+                <label for="cfgPublicBase">URL pública https (opcional)</label>
+                <input id="cfgPublicBase" class="input input-mono" placeholder="https://seu-tunel.trycloudflare.com">
+              </div>
+              <p class="weights-note">Só precisa se o Instagram recusar o envio direto do arquivo: ele passa a baixar o vídeo por um link assinado deste painel (cloudflared ou ngrok).</p>
+            </div>
+          </div>
+          <div class="plat-save-row">
+            <button class="btn btn-primary btn-sm" onclick="savePlatformConfig()">Salvar chaves</button>
+          </div>
+        </section>
+
         <!-- VIEW 8: CONFIGURAÇÕES (BYOK IA + SISTEMA + AI BUS) -->
         <section id="view-settings" class="view-panel">
           <div class="section-header">
@@ -1182,6 +1286,11 @@
           <label for="editPostChannel">Canal de destino</label>
           <select id="editPostChannel" class="select"></select>
         </div>
+        <div class="field">
+          <label>Publicar em</label>
+          <div id="editPostPlatforms" class="plat-checks"></div>
+        </div>
+        <div id="editPostPlatformStatus" class="plat-status-list"></div>
         <p id="editPostError" class="form-error" style="display:none;"></p>
       </div>
       <div class="modal-foot">

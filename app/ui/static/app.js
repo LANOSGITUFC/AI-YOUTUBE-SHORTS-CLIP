@@ -12,6 +12,7 @@ const VIEW_TITLES = {
   presets: 'Estilo de Legendas & Presets',
   channels: 'Canais Monitorados 24/7',
   destinations: 'Contas YouTube & Pesos',
+  platforms: 'TikTok & Instagram Reels',
   settings: 'IA (BYOK) & Configurações',
 };
 
@@ -118,6 +119,7 @@ function refreshCurrentView() {
     loadOpusPresetsAndBrandKits();
   } else if (currentView === 'channels') loadChannels();
   else if (currentView === 'destinations') loadDestinations();
+  else if (currentView === 'platforms') loadPlatformsView();
   else if (currentView === 'settings') {
     loadSettingsIntoUI();
     loadAIBusEvents();
@@ -847,6 +849,7 @@ async function loadCalendar() {
                 </div>
                 ${s.is_filled && s.clip ? `
                   <div class="cal-slot-title" title="${esc(s.clip.title)}">${esc(s.clip.title)}</div>
+                  ${!isExternal ? platformChips(s.platforms) : ''}
                   <div class="cal-slot-foot">
                     ${isExpReserved
                       ? `<span>Lab de Testes</span><button class="btn btn-ghost btn-sm" style="height:20px; padding:0 5px; font-size:10.5px;" onclick="event.stopPropagation(); switchView('experiments')">Abrir Lab</button>`
@@ -1697,8 +1700,11 @@ async function toggleDestination(channelId) {
 
 document.addEventListener('DOMContentLoaded', () => {
   fetchStatus();
-  loadClips();
+  const startView = (location.hash || '').replace('#', '');
+  if (startView && VIEW_TITLES[startView]) switchView(startView);
+  else loadClips();
   startRealtimeStream();
+  refreshPlatformAccountsCount();
 });
 
 /* ==========================================
@@ -1967,7 +1973,9 @@ async function openEditPostModal(postId) {
     chSel.innerHTML = calendarDestChannels.map((ch) => `<option value="${Number(ch.id)}">${esc(ch.name)}${ch.has_token ? '' : ' (sem token)'}</option>`).join('');
     chSel.value = String(p.destination_channel_id);
     [when, chSel].forEach((el) => { el.disabled = !p.editable; });
-    document.getElementById('editPostSaveBtn').style.display = p.editable ? '' : 'none';
+    editPostCurrent = p;
+    await renderEditPostPlatforms(p);
+    document.getElementById('editPostSaveBtn').style.display = (p.editable || editPostPlatformsChangeable(p)) ? '' : 'none';
     document.getElementById('editPostRemoveBtn').style.display = p.editable ? '' : 'none';
     setPostModalError('');
     openModal('editPostModal');
@@ -1984,15 +1992,26 @@ function setPostModalError(msg) {
 
 async function saveScheduledPost() {
   const postId = Number(document.getElementById('editPostId').value);
-  const body = {
-    scheduled_for: document.getElementById('editPostWhen').value,
-    destination_channel_id: Number(document.getElementById('editPostChannel').value),
-  };
-  const res = await fetch(`/api/scheduled-posts/${postId}`, {
-    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  });
-  const data = await res.json();
-  if (!res.ok) { setPostModalError(data.detail || 'Erro ao salvar.'); return; }
+  const p = editPostCurrent || {};
+  if (p.editable) {
+    const body = {
+      scheduled_for: document.getElementById('editPostWhen').value,
+      destination_channel_id: Number(document.getElementById('editPostChannel').value),
+    };
+    const res = await fetch(`/api/scheduled-posts/${postId}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) { setPostModalError(data.detail || 'Erro ao salvar.'); return; }
+  }
+  const choice = readEditPostPlatforms();
+  if (choice) {
+    const res2 = await fetch(`/api/scheduled-posts/${postId}/platforms`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(choice),
+    });
+    const data2 = await res2.json();
+    if (!res2.ok) { setPostModalError(data2.detail || 'Erro ao salvar as plataformas.'); return; }
+  }
   closeModal('editPostModal');
   showToast('Agendamento atualizado!', 'success');
   loadCalendar();
@@ -3015,6 +3034,298 @@ async function cleanVideosAndClipsOnly() {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Limpar vídeos e clipes'; }
   }
+}
+
+
+/* ==========================================
+   MULTI-PLATAFORMA: TIKTOK + INSTAGRAM REELS
+   ========================================== */
+
+const PLATFORM_SHORT = { youtube: 'YT', tiktok: 'TT', instagram: 'IG' };
+const PLATFORM_NAME = { youtube: 'YouTube', tiktok: 'TikTok', instagram: 'Instagram' };
+const PUB_STATUS_LABEL = {
+  pending: 'agendado',
+  awaiting_oauth: 'sem OAuth',
+  scheduled_on_youtube: 'agendado no YouTube',
+  processing: 'enviando',
+  published: 'publicado',
+  sent_to_inbox: 'rascunho no app',
+  failed: 'falhou',
+  cancelled: 'cancelado',
+  skipped: 'desmarcado',
+  simulated: 'simulado',
+};
+const PUB_STATUS_CLASS = {
+  published: 'ok', scheduled_on_youtube: 'ok', sent_to_inbox: 'ok',
+  pending: 'info', processing: 'info',
+  awaiting_oauth: 'warn', simulated: 'warn',
+  failed: 'err',
+  skipped: 'off', cancelled: 'off',
+};
+let platformAccountsCache = [];
+let editPostCurrent = null;
+
+function pubStatusLabel(st) { return PUB_STATUS_LABEL[st] || st || '—'; }
+
+function platformChips(items) {
+  if (!Array.isArray(items) || items.length <= 1 && (!items[0] || items[0].platform === 'youtube')) {
+    // Só YouTube: o badge do slot já mostra o status
+    return '';
+  }
+  return `<div class="plat-chips">${items
+    .filter((it) => it.status !== 'skipped' && it.status !== 'cancelled')
+    .map((it) => `<span class="plat-chip plat-${esc(it.platform)} st-${esc(PUB_STATUS_CLASS[it.status] || 'info')}" title="${esc(PLATFORM_NAME[it.platform] || it.platform)}: ${esc(pubStatusLabel(it.status))}">${esc(PLATFORM_SHORT[it.platform] || it.platform)}</span>`)
+    .join('')}</div>`;
+}
+
+async function fetchPlatformAccounts() {
+  try {
+    const res = await fetch('/api/platforms/accounts');
+    platformAccountsCache = res.ok ? await res.json() : [];
+  } catch (e) {
+    platformAccountsCache = [];
+  }
+  setText('navCountPlatforms', platformAccountsCache.length);
+  return platformAccountsCache;
+}
+
+function refreshPlatformAccountsCount() { fetchPlatformAccounts(); }
+
+function accountLabel(a) {
+  return a.username ? `@${a.username}` : (a.display_name || `Conta #${a.id}`);
+}
+
+async function loadPlatformsView() {
+  const [accounts, cfgRes, destRes] = await Promise.all([
+    fetchPlatformAccounts(),
+    fetch('/api/platforms/config'),
+    fetch('/api/destination-channels'),
+  ]);
+  const cfg = cfgRes.ok ? await cfgRes.json() : {};
+  const dests = destRes.ok ? await destRes.json() : [];
+  fillPlatformConfig(cfg);
+
+  const box = document.getElementById('platformAccountsList');
+  if (!box) return;
+  if (!accounts.length) {
+    box.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><h3>Nenhuma conta TikTok ou Instagram</h3>
+      <p>Preencha as chaves do app abaixo e clique em Conectar. O guia de cada plataforma explica como conseguir as chaves com conta pessoal.</p></div>`;
+    return;
+  }
+  box.innerHTML = accounts.map((a) => {
+    const exp = a.connection_expires_at ? new Date(a.connection_expires_at) : null;
+    const expTxt = exp ? `Conexão válida até ${exp.toLocaleDateString('pt-BR')}` : 'Conexão sem data de validade';
+    const opts = [`<option value="">Todos os canais YouTube</option>`]
+      .concat(dests.map((d) => `<option value="${Number(d.id)}" ${Number(a.linked_destination_id) === Number(d.id) ? 'selected' : ''}>${esc(d.name)}</option>`))
+      .join('');
+    return `
+    <article class="channel-card dest-card plat-card ${a.is_active ? '' : 'paused'}">
+      <div class="channel-card-head">
+        <div class="plat-who">
+          ${a.avatar_url ? `<img class="plat-avatar" src="${esc(a.avatar_url)}" alt="" referrerpolicy="no-referrer" loading="lazy">` : `<span class="plat-avatar plat-avatar-${esc(a.platform)}">${esc(PLATFORM_SHORT[a.platform] || '?')}</span>`}
+          <div style="min-width:0;">
+            <div class="dest-name">${esc(accountLabel(a))}</div>
+            <div class="dest-sub">${esc(a.platform_label)} · ${esc(expTxt)}</div>
+          </div>
+        </div>
+        <div class="dest-badges">
+          ${a.is_active ? '' : '<span class="badge badge-warn">Pausada</span>'}
+          <span class="badge ${a.has_token ? 'badge-ok' : 'badge-warn'}">${a.has_token ? 'Conectada' : 'Sem token'}</span>
+        </div>
+      </div>
+      ${a.last_error ? `<p class="form-error plat-error">${esc(a.last_error)}</p>` : ''}
+      <div class="plat-card-fields">
+        <div class="field">
+          <label for="platLink-${a.id}">Espelhar posts do canal</label>
+          <select id="platLink-${a.id}" class="select" onchange="updatePlatformAccount(${a.id}, { linked_destination_id: this.value || null })">${opts}</select>
+        </div>
+        <label class="switch-row">
+          <span>Marcar automaticamente em todo post novo</span>
+          <input type="checkbox" ${a.auto_publish ? 'checked' : ''} onchange="updatePlatformAccount(${a.id}, { auto_publish: this.checked })">
+        </label>
+      </div>
+      <div class="channel-card-foot">
+        <button class="btn btn-sm" onclick="updatePlatformAccount(${a.id}, { is_active: ${a.is_active ? 'false' : 'true'} }, true)">${a.is_active ? 'Pausar' : 'Reativar'}</button>
+        <button class="btn btn-sm" onclick="connectPlatform('${esc(a.platform)}')">Reconectar</button>
+        <button class="btn btn-sm btn-danger" onclick="disconnectPlatformAccount(${a.id}, this)">Desconectar</button>
+      </div>
+    </article>`;
+  }).join('');
+}
+
+function fillPlatformConfig(cfg) {
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+  set('cfgTiktokKey', cfg.TIKTOK_CLIENT_KEY);
+  set('cfgTiktokSecret', '');
+  set('cfgTiktokRedirect', cfg.TIKTOK_REDIRECT_URI || cfg.tiktok_redirect_effective);
+  set('cfgTiktokMode', cfg.TIKTOK_POST_MODE || 'inbox');
+  set('cfgTiktokPrivacy', cfg.TIKTOK_PRIVACY_LEVEL || 'PUBLIC_TO_EVERYONE');
+  set('cfgIgAppId', cfg.INSTAGRAM_APP_ID);
+  set('cfgIgSecret', '');
+  set('cfgIgRedirect', cfg.INSTAGRAM_REDIRECT_URI || cfg.instagram_redirect_effective);
+  set('cfgPublicBase', cfg.PUBLIC_BASE_URL);
+  const badge = (id, ok, hasSecret) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.className = `badge ${ok ? 'badge-ok' : 'badge-warn'}`;
+    el.textContent = ok ? 'Chaves salvas' : (hasSecret ? 'Falta uma chave' : 'Sem chaves');
+  };
+  badge('tiktokConfigBadge', cfg.tiktok_configured, cfg.TIKTOK_CLIENT_SECRET || cfg.TIKTOK_CLIENT_KEY);
+  badge('instagramConfigBadge', cfg.instagram_configured, cfg.INSTAGRAM_APP_SECRET || cfg.INSTAGRAM_APP_ID);
+}
+
+async function savePlatformConfig(silent = false) {
+  const val = (id) => (document.getElementById(id)?.value || '').trim();
+  const body = {
+    TIKTOK_CLIENT_KEY: val('cfgTiktokKey'),
+    TIKTOK_CLIENT_SECRET: val('cfgTiktokSecret'),
+    TIKTOK_REDIRECT_URI: val('cfgTiktokRedirect'),
+    TIKTOK_POST_MODE: val('cfgTiktokMode'),
+    TIKTOK_PRIVACY_LEVEL: val('cfgTiktokPrivacy'),
+    INSTAGRAM_APP_ID: val('cfgIgAppId'),
+    INSTAGRAM_APP_SECRET: val('cfgIgSecret'),
+    INSTAGRAM_REDIRECT_URI: val('cfgIgRedirect'),
+    PUBLIC_BASE_URL: val('cfgPublicBase'),
+  };
+  const res = await fetch('/api/platforms/config', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.detail || 'Erro ao salvar as chaves.', 'error'); return false; }
+  fillPlatformConfig(data);
+  if (!silent) showToast('Chaves salvas.', 'success');
+  return true;
+}
+
+async function connectPlatform(platform) {
+  // Se o usuário digitou chaves e não salvou, salva antes de abrir o login
+  if (document.getElementById('view-platforms')?.classList.contains('active')) {
+    if (!(await savePlatformConfig(true))) return;
+  }
+  const res = await fetch(`/api/platforms/${platform}/auth-url`);
+  const data = await res.json();
+  if (!res.ok) {
+    showToast(data.detail || 'Não foi possível iniciar o login.', 'error');
+    if (currentView !== 'platforms') switchView('platforms');
+    return;
+  }
+  const win = window.open(data.url, '_blank', 'noopener');
+  if (!win) location.href = data.url;
+  showToast(`Autorize no ${PLATFORM_NAME[platform]}. Se a página de retorno não abrir, cole a URL dela em "Concluir conexão".`, 'info');
+}
+
+async function completePlatformLogin() {
+  const el = document.getElementById('platformPasteUrl');
+  const url = (el?.value || '').trim();
+  if (!url) { showToast('Cole a URL da barra de endereço.', 'error'); return; }
+  const platform = url.includes('/instagram/') ? 'instagram' : url.includes('/tiktok/') ? 'tiktok' : null;
+  const res = await fetch('/api/platforms/oauth/complete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, platform }),
+  });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.detail || 'Não deu para concluir a conexão.', 'error'); return; }
+  el.value = '';
+  showToast(`${data.platform_label} conectado: ${accountLabel(data)}`, 'success');
+  loadPlatformsView();
+}
+
+async function updatePlatformAccount(id, patch, reload = false) {
+  const res = await fetch(`/api/platforms/accounts/${id}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.detail || 'Erro ao atualizar a conta.', 'error'); return; }
+  showToast('Conta atualizada.', 'success');
+  if (reload) loadPlatformsView();
+}
+
+async function disconnectPlatformAccount(id, btn) {
+  if (btn && !btn.classList.contains('armed')) {
+    btn.classList.add('armed');
+    btn.textContent = 'Confirmar desconexão';
+    setTimeout(() => { if (btn.isConnected) { btn.classList.remove('armed'); btn.textContent = 'Desconectar'; } }, 4000);
+    return;
+  }
+  const res = await fetch(`/api/platforms/accounts/${id}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.detail || 'Erro ao desconectar.', 'error'); return; }
+  showToast(`Conta ${data.name || ''} desconectada.`, 'success');
+  loadPlatformsView();
+}
+
+function editPostPlatformsChangeable(p) {
+  const pubs = p.publications || [];
+  const anyPending = pubs.some((x) => ['pending', 'failed'].includes(x.status));
+  const ytFree = !['scheduled_on_youtube', 'published'].includes(p.status) || p.skip_youtube;
+  return anyPending || ytFree || platformAccountsCache.some((a) => a.is_active && !pubs.some((x) => x.account_id === a.id));
+}
+
+async function renderEditPostPlatforms(p) {
+  await fetchPlatformAccounts();
+  const box = document.getElementById('editPostPlatforms');
+  const statusBox = document.getElementById('editPostPlatformStatus');
+  if (!box || !statusBox) return;
+  const pubs = p.publications || [];
+  const byAcc = new Map(pubs.map((x) => [x.account_id, x]));
+  const ytLocked = !p.skip_youtube && ['scheduled_on_youtube', 'published'].includes(p.status);
+
+  const items = [`
+    <label class="plat-check plat-youtube">
+      <input type="checkbox" id="editPostYoutube" ${p.skip_youtube ? '' : 'checked'} ${ytLocked ? 'disabled' : ''}>
+      <span>YouTube Shorts</span>
+    </label>`];
+  const accounts = platformAccountsCache.filter((a) => a.is_active || byAcc.has(a.id));
+  accounts.forEach((a) => {
+    const pub = byAcc.get(a.id);
+    const locked = pub && ['processing', 'published', 'sent_to_inbox'].includes(pub.status);
+    items.push(`
+      <label class="plat-check plat-${esc(a.platform)}">
+        <input type="checkbox" data-plat-account="${Number(a.id)}" ${pub && pub.status !== 'cancelled' ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+        <span>${esc(PLATFORM_NAME[a.platform] || a.platform)} <small>${esc(accountLabel(a))}</small></span>
+      </label>`);
+  });
+  if (!accounts.length) {
+    items.push(`<button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('editPostModal'); switchView('platforms')">+ Conectar TikTok ou Instagram</button>`);
+  }
+  box.innerHTML = items.join('');
+
+  const yt = p.youtube || {};
+  const rows = [{
+    name: 'YouTube Shorts', status: yt.status, url: yt.url, error: yt.status === 'failed' ? yt.error_log : null,
+  }].concat(pubs.map((x) => ({
+    id: x.id, name: `${x.platform_label} ${x.account_name}`, status: x.status, url: x.url, error: x.error_log, note: x.note,
+  })));
+  statusBox.innerHTML = rows.map((r) => `
+    <div class="plat-status-row">
+      <span class="plat-status-name">${esc(r.name)}</span>
+      <span class="badge ${esc({ ok: 'badge-ok', info: 'badge-info', warn: 'badge-warn', err: 'badge-err', off: '' }[PUB_STATUS_CLASS[r.status] || 'info'])}">${esc(pubStatusLabel(r.status))}</span>
+      ${r.url ? `<a class="btn btn-ghost btn-sm" href="${esc(r.url)}" target="_blank" rel="noopener">Abrir ↗</a>` : ''}
+      ${r.id && ['failed', 'pending'].includes(r.status) ? `<button type="button" class="btn btn-ghost btn-sm" onclick="retryPublication(${Number(r.id)}, true)">${r.status === 'failed' ? 'Tentar de novo' : 'Enviar agora'}</button>` : ''}
+      ${r.error ? `<div class="plat-status-err">${esc(r.error)}</div>` : ''}
+      ${r.note ? `<div class="plat-status-note">${esc(r.note)}</div>` : ''}
+    </div>`).join('');
+}
+
+function readEditPostPlatforms() {
+  const yt = document.getElementById('editPostYoutube');
+  if (!yt) return null;
+  const ids = Array.from(document.querySelectorAll('#editPostPlatforms input[data-plat-account]'))
+    .filter((el) => el.checked)
+    .map((el) => Number(el.dataset.platAccount));
+  const p = editPostCurrent || {};
+  const before = (p.publications || []).filter((x) => x.status !== 'cancelled').map((x) => x.account_id).sort().join(',');
+  const ytBefore = !p.skip_youtube;
+  if (before === ids.slice().sort().join(',') && ytBefore === yt.checked) return null; // nada mudou
+  return { youtube: yt.checked, account_ids: ids };
+}
+
+async function retryPublication(pubId, now) {
+  const res = await fetch(`/api/platform-publications/${pubId}/retry${now ? '?now=true' : ''}`, { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.detail || 'Erro ao reenviar.', 'error'); return; }
+  showToast(now ? 'Enviando agora. O status atualiza em alguns segundos.' : 'Voltou para a fila.', 'success');
+  const postId = Number(document.getElementById('editPostId').value);
+  setTimeout(() => { if (document.getElementById('editPostModal')?.classList.contains('open')) openEditPostModal(postId); }, 6000);
 }
 
 /* ==========================================

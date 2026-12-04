@@ -113,6 +113,8 @@ def init_db():
                     ("comments_count", "INTEGER DEFAULT 0"),
                     ("avg_retention_pct", "REAL DEFAULT 0.0"),
                     ("metrics_updated_at", "DATETIME"),
+                    ("skip_youtube", "BOOLEAN DEFAULT 0"),
+                    ("platforms_initialized", "BOOLEAN DEFAULT 0"),
                 ]
                 for col_name, col_def in post_migrations:
                     if col_name not in post_cols:

@@ -26,8 +26,10 @@ from sqlalchemy.orm import Session
 from app.database.session import SessionLocal, init_db, get_db
 from app.database.models import (
     SourceChannel, SourceVideo, ClipSegment, DestinationChannel, ScheduledPost, ChannelExperiment, AgentBusEvent, SystemSetting, BrandKit,
+    PlatformAccount, PlatformPublication,
     VideoMoment,
 )
+from app.services import social_publish
 from app.services.monitor import ChannelMonitor
 from app.services.deduplicator import DeduplicationEngine
 from app.services.downloader import VideoDownloader, extract_youtube_video_id, COOKIES_FILE
@@ -1610,13 +1612,21 @@ def _is_simulated_post(post: ScheduledPost) -> bool:
     return bool(post.youtube_video_id and post.youtube_video_id.startswith("yt_sim_"))
 
 
+def _post_started_elsewhere(post: ScheduledPost) -> bool:
+    return any(p.status in social_publish.STARTED_STATUSES for p in post.publications)
+
+
 def _post_is_editable(post: ScheduledPost) -> bool:
+    if _post_started_elsewhere(post):
+        return False
     return post.status in EDITABLE_POST_STATUSES or _is_simulated_post(post)
 
 
 def _ensure_post_editable(post: ScheduledPost) -> None:
     if _post_is_editable(post):
         return
+    if _post_started_elsewhere(post):
+        raise HTTPException(status_code=409, detail="Este vídeo já foi enviado ao TikTok/Instagram; o horário não pode mais mudar.")
     if post.status in ("scheduled_on_youtube", "published"):
         raise HTTPException(status_code=409, detail="Este vídeo já foi enviado ao YouTube. Altere ou remova pelo YouTube Studio.")
     raise HTTPException(status_code=409, detail=f"Agendamento com status '{post.status}' não pode ser alterado.")
@@ -1636,6 +1646,9 @@ def _serialize_post(post: ScheduledPost) -> Dict[str, Any]:
         "youtube_url": post.youtube_url,
         "error_log": post.error_log,
         "editable": _post_is_editable(post),
+        "skip_youtube": bool(post.skip_youtube),
+        "youtube": social_publish.youtube_status_of(post),
+        "publications": social_publish.serialize_publications(post),
     }
 
 
@@ -1684,6 +1697,8 @@ def get_scheduled_post(post_id: int, db: Session = Depends(get_db)):
     post = db.query(ScheduledPost).filter(ScheduledPost.id == post_id).first()
     if not post:
         raise HTTPException(status_code=404, detail="Agendamento não encontrado.")
+    social_publish.ensure_default_publications(db, post)
+    db.refresh(post)
     return _serialize_post(post)
 
 
@@ -1846,6 +1861,12 @@ def delete_destination_channel(channel_id: int, db: Session = Depends(get_db)):
         shutil.move(token_path, dest)
         token_moved_to = dest
 
+    post_ids = [pid for (pid,) in db.query(ScheduledPost.id).filter(ScheduledPost.destination_channel_id == channel_id).all()]
+    if post_ids:
+        db.query(PlatformPublication).filter(PlatformPublication.scheduled_post_id.in_(post_ids)).delete(synchronize_session=False)
+    db.query(PlatformAccount).filter(PlatformAccount.linked_destination_id == channel_id).update(
+        {PlatformAccount.linked_destination_id: None}, synchronize_session=False
+    )
     posts_removed = db.query(ScheduledPost).filter(ScheduledPost.destination_channel_id == channel_id).delete(synchronize_session=False)
     db.query(ChannelExperiment).filter(ChannelExperiment.destination_channel_id == channel_id).delete(synchronize_session=False)
     db.delete(ch)
@@ -1998,6 +2019,7 @@ def clean_videos_and_clips_only(payload: Optional[Dict[str, Any]] = None, db: Se
                     pass
 
     # 1. Limpa somente tabelas de vídeos, clipes, agendamentos e experimentos
+    db.query(PlatformPublication).delete(synchronize_session=False)
     deleted_posts = db.query(ScheduledPost).delete(synchronize_session=False)
     deleted_exps = db.query(ChannelExperiment).delete(synchronize_session=False)
     deleted_clips = db.query(ClipSegment).delete(synchronize_session=False)
@@ -2105,6 +2127,188 @@ def youtube_oauth_callback(code: str, state: Optional[str] = "Canal Novo", db: S
         </body>
         </html>
         """)
+
+
+# ==========================================
+# MULTI-PLATAFORMA: TIKTOK + INSTAGRAM REELS
+# ==========================================
+
+def _platform_result_page(ok: bool, title: str, detail: str) -> HTMLResponse:
+    import html as _html
+    color = "#30a46c" if ok else "#e5484d"
+    return HTMLResponse(f"""
+    <html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+    <body style="background:#0b0c0e; color:#f4f4f5; font-family:system-ui,sans-serif; text-align:center; padding:48px 18px;">
+        <h1 style="color:{color}; font-size:22px;">{_html.escape(title)}</h1>
+        <p style="color:#a1a1aa; max-width:560px; margin:16px auto; line-height:1.5;">{_html.escape(detail)}</p>
+        <a href="/#platforms" style="display:inline-block; margin-top:24px; padding:10px 20px; background:{'#e5484d' if ok else '#27272a'}; color:#fff; text-decoration:none; border-radius:6px; font-weight:600; font-size:14px;">Voltar ao Estúdio</a>
+    </body></html>
+    """, status_code=200 if ok else 400)
+
+
+def _check_platform(platform: str) -> str:
+    if platform not in social_publish.PLATFORMS:
+        raise HTTPException(status_code=404, detail="Plataforma desconhecida. Use tiktok ou instagram.")
+    return platform
+
+
+@app.get("/api/platforms/config")
+def get_platforms_config(db: Session = Depends(get_db)):
+    return social_publish.public_config(db)
+
+
+@app.put("/api/platforms/config")
+def update_platforms_config(payload: Dict[str, Any], db: Session = Depends(get_db)):
+    try:
+        social_publish.set_config(db, payload or {})
+    except social_publish.PlatformError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.commit()
+    return social_publish.public_config(db)
+
+
+@app.get("/api/platforms/accounts")
+def list_platform_accounts(db: Session = Depends(get_db)):
+    rows = db.query(PlatformAccount).order_by(PlatformAccount.platform.asc(), PlatformAccount.id.asc()).all()
+    return [social_publish.serialize_account(a) for a in rows]
+
+
+@app.get("/api/platforms/{platform}/auth-url")
+def platform_auth_url(platform: str, db: Session = Depends(get_db)):
+    _check_platform(platform)
+    try:
+        url = social_publish.build_auth_url(db, platform)
+    except social_publish.PlatformError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    redirect = social_publish.tiktok_redirect_uri(db) if platform == "tiktok" else social_publish.instagram_redirect_uri(db)
+    return {"url": url, "redirect_uri": redirect}
+
+
+@app.post("/api/platforms/oauth/complete")
+def platform_oauth_complete(payload: Dict[str, Any], db: Session = Depends(get_db)):
+    """Plano B do login: o usuário cola aqui a URL da barra de endereço depois de autorizar."""
+    platform = payload.get("platform")
+    if platform:
+        _check_platform(platform)
+    code, state, err = social_publish.parse_pasted_redirect(str(payload.get("url") or ""))
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    try:
+        acc = social_publish.complete_oauth(db, code, state, platform_hint=platform)
+    except social_publish.PlatformError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Falha ao falar com a plataforma: {e}")
+    return social_publish.serialize_account(acc)
+
+
+def _platform_callback(platform: str, request: Request, db: Session) -> HTMLResponse:
+    label = social_publish.PLATFORM_LABELS[platform]
+    q = request.query_params
+    if q.get("error"):
+        return _platform_result_page(False, f"{label} recusou a conexão", f"{q.get('error')}: {q.get('error_description') or q.get('error_reason') or ''}")
+    code = (q.get("code") or "").split("#")[0]
+    if not code:
+        return _platform_result_page(False, f"Erro ao conectar {label}", "O retorno não trouxe o parâmetro code.")
+    try:
+        acc = social_publish.complete_oauth(db, code, q.get("state"), platform_hint=platform)
+    except Exception as e:
+        return _platform_result_page(False, f"Erro ao conectar {label}", str(e))
+    who = f"@{acc.username}" if acc.username else (acc.display_name or "conta")
+    return _platform_result_page(True, f"{label} conectado", f"Conta {who} pronta. Escolha em Contas & Plataformas qual canal ela espelha.")
+
+
+@app.get("/api/auth/tiktok/callback")
+@app.get("/api/auth/tiktok/callback/")
+def tiktok_oauth_callback(request: Request, db: Session = Depends(get_db)):
+    return _platform_callback("tiktok", request, db)
+
+
+@app.get("/api/auth/instagram/callback")
+@app.get("/api/auth/instagram/callback/")
+def instagram_oauth_callback(request: Request, db: Session = Depends(get_db)):
+    return _platform_callback("instagram", request, db)
+
+
+@app.patch("/api/platforms/accounts/{account_id}")
+def update_platform_account(account_id: int, payload: Dict[str, Any], db: Session = Depends(get_db)):
+    acc = db.query(PlatformAccount).filter(PlatformAccount.id == account_id).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Conta não encontrada.")
+    if "linked_destination_id" in payload:
+        raw = payload.get("linked_destination_id")
+        acc.linked_destination_id = None if raw in (None, "", 0, "0") else _parse_destination(db, raw)
+    if "auto_publish" in payload:
+        acc.auto_publish = bool(payload.get("auto_publish"))
+    if "is_active" in payload:
+        acc.is_active = bool(payload.get("is_active"))
+    db.commit()
+    db.refresh(acc)
+    return social_publish.serialize_account(acc)
+
+
+@app.delete("/api/platforms/accounts/{account_id}")
+def delete_platform_account(account_id: int, db: Session = Depends(get_db)):
+    acc = db.query(PlatformAccount).filter(PlatformAccount.id == account_id).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Conta não encontrada.")
+    return social_publish.disconnect_account(db, acc)
+
+
+@app.put("/api/scheduled-posts/{post_id}/platforms")
+def set_scheduled_post_platforms(post_id: int, payload: Dict[str, Any], db: Session = Depends(get_db)):
+    """Checkboxes do painel: {youtube: true/false, account_ids: [ids das contas TikTok/Instagram]}"""
+    post = db.query(ScheduledPost).filter(ScheduledPost.id == post_id).first()
+    if not post:
+        raise HTTPException(status_code=404, detail="Agendamento não encontrado.")
+    ids = payload.get("account_ids") or []
+    if not isinstance(ids, list):
+        raise HTTPException(status_code=400, detail="account_ids deve ser uma lista.")
+    try:
+        social_publish.set_post_platforms(db, post, bool(payload.get("youtube", True)), [int(i) for i in ids])
+    except (social_publish.PlatformError, ValueError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.refresh(post)
+    return _serialize_post(post)
+
+
+def _run_publication_in_background(pub_id: int) -> None:
+    with SessionLocal() as bg_db:
+        pub = bg_db.query(PlatformPublication).filter(PlatformPublication.id == pub_id).first()
+        if pub:
+            social_publish.publish_one(bg_db, pub)
+
+
+@app.post("/api/platform-publications/{pub_id}/retry")
+def retry_platform_publication(pub_id: int, background_tasks: BackgroundTasks, now: bool = False, db: Session = Depends(get_db)):
+    """Volta a publicação para a fila. Com ?now=true envia já, sem esperar o horário."""
+    pub = db.query(PlatformPublication).filter(PlatformPublication.id == pub_id).first()
+    if not pub:
+        raise HTTPException(status_code=404, detail="Publicação não encontrada.")
+    if pub.status in social_publish.DONE_STATUSES:
+        raise HTTPException(status_code=409, detail="Já foi publicado.")
+    if pub.status != "processing":
+        pub.status = "pending"
+        pub.error_log = None
+    db.commit()
+    if now:
+        background_tasks.add_task(_run_publication_in_background, pub.id)
+    return {"success": True, "id": pub.id, "status": pub.status, "sending_now": bool(now)}
+
+
+@app.get("/api/public-media/{pub_id}/{token}.mp4")
+def public_media_for_platform(pub_id: int, token: str, db: Session = Depends(get_db)):
+    """Link assinado que o Instagram baixa quando o upload direto não é aceito (só via túnel https)."""
+    import hmac as _hmac
+    if not _hmac.compare_digest(token, social_publish.public_media_token(pub_id)):
+        raise HTTPException(status_code=404, detail="Não encontrado.")
+    pub = db.query(PlatformPublication).filter(PlatformPublication.id == pub_id).first()
+    if not pub or pub.status not in ("pending", "processing") or not pub.post or not pub.post.clip:
+        raise HTTPException(status_code=404, detail="Não encontrado.")
+    path = pub.post.clip.clip_path
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Não encontrado.")
+    return FileResponse(path, media_type="video/mp4")
 
 
 # ==========================================

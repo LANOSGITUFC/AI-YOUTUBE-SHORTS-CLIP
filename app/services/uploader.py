@@ -157,6 +157,9 @@ class YouTubeUploader:
         clip = post.clip
         channel = post.destination_channel
 
+        if post.skip_youtube:
+            return {"success": False, "mode": "skipped", "message": "YouTube desmarcado neste agendamento.", "post_id": post.id}
+
         if not clip or not clip.clip_path or not os.path.exists(clip.clip_path) or os.path.getsize(clip.clip_path) <= 4096:
             raise FileNotFoundError(
                 f"Arquivo MP4 válido do clipe #{post.clip_id} não existe no disco. Renderize o clipe antes do upload."
